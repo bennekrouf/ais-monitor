@@ -1,5 +1,6 @@
 use crate::services::azure;
 use crate::services::chain::{ChainDetail, StepDetail};
+use crate::services::linked_apps;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -19,40 +20,26 @@ pub struct ChainDiscovery {
     pub unlinked: Vec<UnlinkedWorkflow>,
 }
 
-/// Discover chains by fetching workflow definitions from Azure.
-/// The final chain graph is cached to disk so subsequent launches are instant.
-/// Call `clear_cache` (already wired to the Refresh button) to force a re-fetch.
-pub fn discover_chains_remote(
-    sub: &str,
-    rg: &str,
-    app: &str,
-    local_dir: &str,
-) -> Result<ChainDiscovery, String> {
-    // Return the cached chain graph immediately if available.
-    if let Some(cached) = load_chains_result(sub, app) {
-        let unlinked = load_unlinked_result(sub, app).unwrap_or_default();
-        return Ok(ChainDiscovery {
-            chains: cached,
-            unlinked,
-        });
-    }
+struct AppWorkflows {
+    deployed: usize,
+    workflows: Vec<ais_chain::parser::Workflow>,
+    // (workflow name, why it produced no usable topology)
+    errors: Vec<(String, String)>,
+    settings: std::collections::HashMap<String, String>,
+}
 
+/// One app's workflows, with `@appsetting` queue names resolved from its own
+/// settings.
+fn fetch_app(sub: &str, rg: &str, app: &str) -> Result<AppWorkflows, String> {
     let cache_dir = cache_path(sub, app);
 
     // Fetch deployed workflow list
     let deployed = azure::list_deployed_workflows(sub, rg, app)?;
-    if deployed.is_empty() {
-        return Err(format!(
-            "No workflows found in Logic App '{app}'.\n\
-             Check that the app is running and you have access."
-        ));
-    }
 
     // Fetch app settings to resolve @appsetting('VAR') references in queue names
     let app_settings = azure::get_app_settings(sub, rg, app).unwrap_or_default();
 
     let mut workflows = Vec::new();
-    // (workflow name, why it produced no usable topology)
     let mut fetch_errors: Vec<(String, String)> = Vec::new();
 
     for wf_info in &deployed {
@@ -116,20 +103,92 @@ pub fn discover_chains_remote(
         }
     }
 
-    if workflows.is_empty() {
-        return Err(format!(
-            "Fetched {} workflow(s) but none could be parsed.\n{}",
-            deployed.len(),
-            summarize_fetch_errors(&fetch_errors)
-        ));
-    }
-
-    // Resolve @appsetting('VAR') references so queue names match across workflows
-    let mut resolved_workflows = workflows;
-    for wf in &mut resolved_workflows {
+    for wf in &mut workflows {
         for link in wf.triggers.iter_mut().chain(wf.sends.iter_mut()) {
             link.target = resolve_appsetting(&link.target, &app_settings);
         }
+    }
+
+    Ok(AppWorkflows {
+        deployed: deployed.len(),
+        workflows,
+        errors: fetch_errors,
+        settings: app_settings,
+    })
+}
+
+/// Discover chains by fetching workflow definitions from Azure.
+/// The final chain graph is cached to disk so subsequent launches are instant.
+/// Call `clear_cache` (already wired to the Refresh button) to force a re-fetch.
+pub fn discover_chains_remote(
+    sub: &str,
+    rg: &str,
+    app: &str,
+    local_dir: &str,
+) -> Result<ChainDiscovery, String> {
+    // Return the cached chain graph immediately if available.
+    if let Some(cached) = load_chains_result(sub, app) {
+        let unlinked = load_unlinked_result(sub, app).unwrap_or_default();
+        return Ok(ChainDiscovery {
+            chains: cached,
+            unlinked,
+        });
+    }
+
+    let primary = fetch_app(sub, rg, app)?;
+    if primary.deployed == 0 {
+        return Err(format!(
+            "No workflows found in Logic App '{app}'.\n\
+             Check that the app is running and you have access."
+        ));
+    }
+    let mut deployed_count = primary.deployed;
+    let mut fetch_errors = primary.errors;
+    let mut resolved_workflows = primary.workflows;
+    let host = linked_apps::service_bus_host(&primary.settings);
+    let mut routes = linked_apps::Routes::new();
+
+    // Workflows of the linked apps join the same graph.
+    for linked in linked_apps::load(sub, app) {
+        let skip = |why: String| {
+            crate::services::activity::warn("Linked Logic App skipped", linked.name.clone(), why)
+        };
+        let other = match fetch_app(sub, &linked.resource_group, &linked.name) {
+            Ok(other) => other,
+            Err(e) => {
+                skip(e);
+                continue;
+            }
+        };
+        // Same queue names in two namespaces are different queues.
+        if let (Some(a), Some(b)) = (&host, linked_apps::service_bus_host(&other.settings)) {
+            if *a != b {
+                skip(format!("It uses Service Bus {b}, but {app} uses {a}."));
+                continue;
+            }
+        }
+        deployed_count += other.deployed;
+        fetch_errors.extend(other.errors);
+        for wf in other.workflows {
+            if resolved_workflows.iter().any(|w| w.name == wf.name) {
+                crate::services::activity::warn(
+                    "Duplicate workflow name left out",
+                    wf.name.clone(),
+                    format!("{} also has it; only the first one is shown.", linked.name),
+                );
+                continue;
+            }
+            routes.insert(wf.name.clone(), linked.clone());
+            resolved_workflows.push(wf);
+        }
+    }
+    linked_apps::save_routes(sub, app, &routes);
+
+    if resolved_workflows.is_empty() {
+        return Err(format!(
+            "Fetched {deployed_count} workflow(s) but none could be parsed.\n{}",
+            summarize_fetch_errors(&fetch_errors)
+        ));
     }
 
     // Load manual links (EventGrid, dynamic queue routing not visible in the
@@ -244,7 +303,8 @@ pub fn discover_chains_remote(
         return Err(format!(
             "{} workflow(s) parsed but no chains found (no matching queue sender→receiver).\n\
              Workflow graph:\n{}\n\
-             Tip: queue names using @appsetting('VAR') must resolve to the same value on sender and receiver.",
+             Tip: if the sender or receiver is in another Logic App, add it with Link apps. \
+             Queue names using @appsetting('VAR') must resolve to the same value on both sides.",
             resolved_workflows.len(),
             wf_names.join("\n")
         ));
@@ -425,6 +485,9 @@ fn save_unlinked_result(sub: &str, app: &str, unlinked: &[UnlinkedWorkflow]) {
 
 /// Invalidate the cache for a specific app, forcing a fresh fetch next time.
 pub fn clear_cache(sub: &str, app: &str) {
+    for linked in linked_apps::load(sub, app) {
+        let _ = std::fs::remove_dir_all(cache_path(sub, &linked.name));
+    }
     let dir = cache_path(sub, app);
     let _ = std::fs::remove_dir_all(&dir);
 }

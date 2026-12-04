@@ -258,6 +258,7 @@ fn on_connection(
         }
         "workflow_definition" => {
             let workflow = required(args, "workflow")?;
+            let (rg, app) = &crate::services::linked_apps::resolve(sub, rg, app, workflow);
             let definition = azure::get_workflow_definition(sub, rg, app, workflow)?;
             let text = serde_json::to_string_pretty(&definition).unwrap_or_default();
             if text.chars().count() <= MAX_DEFINITION_CHARS {

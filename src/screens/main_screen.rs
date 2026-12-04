@@ -10,6 +10,7 @@ use crate::components::{
     graph_panel::GraphPanel,
     health_check_panel::HealthCheckPanel,
     home_panel::HomePanel,
+    linked_apps_dialog::LinkAppsButton,
     observability_panel::ObservabilityPanel,
     rbac_panel::RbacPanel,
     resource_health_panel::ResourceHealthPanel,
@@ -395,10 +396,14 @@ pub fn MainScreen(props: MainScreenProps) -> Element {
         }
     });
 
+    // Bumped when the linked apps change, to run discovery again.
+    let mut links_changed = use_signal(|| 0u32);
+
     // ── Discover chains from Azure on mount ─────────────────────────────
     use_effect({
         let az = az.clone();
         move || {
+            links_changed();
             let az = az.clone();
             let token = discovery_guard.begin();
             loading_chains.set(true);
@@ -792,6 +797,18 @@ pub fn MainScreen(props: MainScreenProps) -> Element {
                             }
                         }
                     }
+                }
+                LinkAppsButton {
+                    subscription: az.subscription.clone(),
+                    app_name: az.app_name.clone(),
+                    disabled: *loading_chains.read(),
+                    on_saved: {
+                        let az = az.clone();
+                        move |_| {
+                            remote_chain::recompute_chains(&az.subscription, &az.app_name);
+                            links_changed += 1;
+                        }
+                    },
                 }
                 // Recompute links — rebuilds the chain graph from already-fetched
                 // workflow definitions plus a fresh read of the manual-links
