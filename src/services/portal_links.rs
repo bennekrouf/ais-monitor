@@ -70,6 +70,8 @@ pub fn workflow(
     workflow: &str,
     location: Option<&str>,
 ) -> String {
+    let (rg, app) =
+        &ais_monitor_core::services::linked_apps::resolve(subscription, rg, app, workflow);
     let Some(loc) = location.filter(|l| !l.is_empty()) else {
         return logic_app(tenant, subscription, rg, app);
     };

@@ -840,6 +840,7 @@ pub fn list_runs(
     workflow: &str,
     top: u32,
 ) -> Result<Vec<RunInfo>, String> {
+    let (rg, app) = &crate::services::linked_apps::resolve(sub, rg, app, workflow);
     // Encoded so a hand-typed name cannot redirect the request.
     let sub = &arm_seg(sub);
     let rg = &arm_seg(rg);
@@ -896,6 +897,7 @@ pub fn list_actions(
     workflow: &str,
     run_id: &str,
 ) -> Result<Vec<ActionInfo>, String> {
+    let (rg, app) = &crate::services::linked_apps::resolve(sub, rg, app, workflow);
     // Encoded so a hand-typed name cannot redirect the request.
     let sub = &arm_seg(sub);
     let rg = &arm_seg(rg);
@@ -958,6 +960,7 @@ pub fn get_run(
     workflow: &str,
     run_id: &str,
 ) -> Result<RunInfo, String> {
+    let (rg, app) = &crate::services::linked_apps::resolve(sub, rg, app, workflow);
     // Encoded so a hand-typed name cannot redirect the request.
     let sub = &arm_seg(sub);
     let rg = &arm_seg(rg);
@@ -1002,6 +1005,7 @@ pub fn list_triggers(
     app: &str,
     workflow: &str,
 ) -> Result<Vec<String>, String> {
+    let (rg, app) = &crate::services::linked_apps::resolve(sub, rg, app, workflow);
     // Encoded so a hand-typed name cannot redirect the request.
     let sub = &arm_seg(sub);
     let rg = &arm_seg(rg);
@@ -1038,6 +1042,7 @@ pub fn list_triggers(
 /// Get the callback URL for a workflow trigger (blocking).
 /// Tries each trigger name until one returns a callback URL.
 pub fn get_trigger_url(sub: &str, rg: &str, app: &str, workflow: &str) -> Result<String, String> {
+    let (rg, app) = &crate::services::linked_apps::resolve(sub, rg, app, workflow);
     let triggers = list_triggers(sub, rg, app, workflow).unwrap_or_else(|_| vec!["manual".into()]);
 
     let trigger_names = if triggers.is_empty() {

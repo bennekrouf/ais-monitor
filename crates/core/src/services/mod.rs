@@ -12,6 +12,7 @@ pub mod activity;
 pub mod azure;
 pub mod chain;
 pub mod kpi;
+pub mod linked_apps;
 pub mod msg_template;
 pub mod names;
 pub mod payload;

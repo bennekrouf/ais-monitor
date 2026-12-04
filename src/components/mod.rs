@@ -9,6 +9,7 @@ pub mod functions_panel;
 pub mod graph_panel;
 pub mod health_check_panel;
 pub mod home_panel;
+pub mod linked_apps_dialog;
 pub mod login_banner;
 pub mod mcp_dialog;
 pub mod observability_panel;
