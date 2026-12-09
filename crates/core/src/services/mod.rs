@@ -17,5 +17,6 @@ pub mod msg_template;
 pub mod names;
 pub mod payload;
 pub mod remote_chain;
+pub mod replication;
 pub mod store;
 pub mod text;

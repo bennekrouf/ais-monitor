@@ -13,6 +13,7 @@ use crate::components::{
     linked_apps_dialog::LinkAppsButton,
     observability_panel::ObservabilityPanel,
     rbac_panel::RbacPanel,
+    replication_panel::ReplicationPanel,
     resource_health_panel::ResourceHealthPanel,
     variable_group_panel::VariableGroupPanel,
 };
@@ -95,6 +96,7 @@ pub fn MainScreen(props: MainScreenProps) -> Element {
     let mut visited_observability = use_signal(|| false);
     let mut visited_diagnostics = use_signal(|| false);
     let mut visited_var_groups = use_signal(|| false);
+    let mut visited_replication = use_signal(|| false);
     use_effect(move || match *view_mode.read() {
         ViewMode::Graph => graph_visible.set(true),
         ViewMode::EventGrid => {
@@ -132,6 +134,10 @@ pub fn MainScreen(props: MainScreenProps) -> Element {
         ViewMode::VariableGroups => {
             graph_visible.set(false);
             visited_var_groups.set(true);
+        }
+        ViewMode::Replication => {
+            graph_visible.set(false);
+            visited_replication.set(true);
         }
         ViewMode::Home => graph_visible.set(false),
         ViewMode::Chains => graph_visible.set(false),
@@ -680,6 +686,7 @@ pub fn MainScreen(props: MainScreenProps) -> Element {
                     let is_observability = *view_mode.read() == ViewMode::Observability;
                     let is_diagnostics = *view_mode.read() == ViewMode::Diagnostics;
                     let is_var_groups = *view_mode.read() == ViewMode::VariableGroups;
+                    let is_replication = *view_mode.read() == ViewMode::Replication;
                     // Pick the most-recent last_checked timestamp across all chains
                     // and translate it into a freshness state. Subscribe to the
                     // minute-tick so the colour ages without user interaction.
@@ -733,6 +740,12 @@ pub fn MainScreen(props: MainScreenProps) -> Element {
                                     title: "Health Check — app-settings and managed-identity checks",
                                     onclick: move |_| view_mode.set(ViewMode::HealthCheck),
                                     "✅"
+                                }
+                                button {
+                                    class: if is_replication { "topbar-tab active" } else { "topbar-tab" },
+                                    title: "Replication — Sage X3 replication health from its Fabric monitor",
+                                    onclick: move |_| view_mode.set(ViewMode::Replication),
+                                    "🔁"
                                 }
                             }
                             // ── Inspect: drill into a specific resource ──
@@ -1232,6 +1245,7 @@ pub fn MainScreen(props: MainScreenProps) -> Element {
                     let observability_style = if mode == ViewMode::Observability { "" } else { "display:none" };
                     let diagnostics_style = if mode == ViewMode::Diagnostics { "" } else { "display:none" };
                     let var_groups_style = if mode == ViewMode::VariableGroups { "" } else { "display:none" };
+                    let replication_style = if mode == ViewMode::Replication { "" } else { "display:none" };
                     let api_save_dir = dirs::config_dir()
                         .unwrap_or_else(|| std::path::PathBuf::from("."))
                         .join("ais-monitor")
@@ -1388,6 +1402,13 @@ pub fn MainScreen(props: MainScreenProps) -> Element {
                                     }
                                 }
                             }
+                            div { class: "main-content", style: "{replication_style}",
+                                div { class: "detail-pane",
+                                    if *visited_replication.read() {
+                                        ReplicationPanel { az_config: az.clone() }
+                                    }
+                                }
+                            }
                             div { class: "main-content", style: "{graph_style}",
                                 GraphPanel {
                                     chains: chains.read().clone(),
@@ -1497,6 +1518,7 @@ enum ViewMode {
     Observability,
     Diagnostics,
     VariableGroups,
+    Replication,
 }
 
 /// The folder holding a profile's chain renames — shared with `ais-monitor mcp`,

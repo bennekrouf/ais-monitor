@@ -7,8 +7,8 @@
 //! `health_cache`) or because they only make sense for a windowed app
 //! (`env`, `portal_links`).
 pub use ais_monitor_core::services::{
-    activity, azure, chain, kpi, linked_apps, msg_template, names, payload, remote_chain, store,
-    text,
+    activity, azure, chain, kpi, linked_apps, msg_template, names, payload, remote_chain,
+    replication, store, text,
 };
 
 pub mod api_test;
