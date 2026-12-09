@@ -135,10 +135,11 @@ pub fn FunctionsPanel(props: FunctionsPanelProps) -> Element {
                         let mut all_funcs = Vec::new();
                         for app_info in &apps {
                             let rg3 = rg.clone();
+                            let sub3 = sub.clone();
                             let name = app_info.name.clone();
                             let name2 = name.clone();
                             if let Ok(Ok(fns)) = tokio::task::spawn_blocking(move || {
-                                azure::list_functions(&rg3, &name)
+                                azure::list_functions(&sub3, &rg3, &name)
                             })
                             .await
                             {
@@ -152,12 +153,14 @@ pub fn FunctionsPanel(props: FunctionsPanelProps) -> Element {
 
                         // 3. Discover App Insights
                         let rg4 = rg.clone();
-                        let ai_name: Option<String> =
-                            tokio::task::spawn_blocking(move || azure::find_app_insights(&rg4))
-                                .await
-                                .ok()
-                                .and_then(|r| r.ok())
-                                .and_then(|list| list.into_iter().next());
+                        let sub4 = sub.clone();
+                        let ai_name: Option<String> = tokio::task::spawn_blocking(move || {
+                            azure::find_app_insights(&sub4, &rg4)
+                        })
+                        .await
+                        .ok()
+                        .and_then(|r| r.ok())
+                        .and_then(|list| list.into_iter().next());
                         if !discover_guard.is_current(token) {
                             return;
                         }
@@ -205,11 +208,12 @@ pub fn FunctionsPanel(props: FunctionsPanelProps) -> Element {
                 let mut all_metrics = Vec::new();
                 for app in &apps {
                     let rg = az.resource_group.clone();
+                    let sub = az.subscription.clone();
                     let ai = ai_name.clone();
                     let app_name = app.name.clone();
                     let app_name2 = app_name.clone();
                     if let Ok(Ok(m)) = tokio::task::spawn_blocking(move || {
-                        azure::query_function_metrics(&rg, &ai, &app_name, days)
+                        azure::query_function_metrics(&sub, &rg, &ai, &app_name, days)
                     })
                     .await
                     {
@@ -266,11 +270,12 @@ pub fn FunctionsPanel(props: FunctionsPanelProps) -> Element {
             let token = reasons_guard.begin();
             {
                 let rg = az.resource_group.clone();
+                let sub = az.subscription.clone();
                 let (ai_name, app_name, fn_name) =
                     (ai_name.clone(), app_name.clone(), fn_name.clone());
                 spawn(async move {
                     let result = tokio::task::spawn_blocking(move || {
-                        azure::query_failure_reasons(&rg, &ai_name, &app_name, &fn_name, days)
+                        azure::query_failure_reasons(&sub, &rg, &ai_name, &app_name, &fn_name, days)
                     })
                     .await
                     .unwrap_or_else(|e| Err(format!("{e}")));
@@ -286,8 +291,9 @@ pub fn FunctionsPanel(props: FunctionsPanelProps) -> Element {
             }
             spawn(async move {
                 let rg = az.resource_group.clone();
+                let sub = az.subscription.clone();
                 let result = tokio::task::spawn_blocking(move || {
-                    azure::query_function_errors(&rg, &ai_name, &app_name, &fn_name, days)
+                    azure::query_function_errors(&sub, &rg, &ai_name, &app_name, &fn_name, days)
                 })
                 .await;
                 match result {
@@ -323,8 +329,11 @@ pub fn FunctionsPanel(props: FunctionsPanelProps) -> Element {
             log_op.set(None);
             spawn(async move {
                 let rg = az.resource_group.clone();
+                let sub = az.subscription.clone();
                 let result = tokio::task::spawn_blocking(move || {
-                    azure::query_function_invocations(&rg, &ai_name, &app_name, &fn_name, days)
+                    azure::query_function_invocations(
+                        &sub, &rg, &ai_name, &app_name, &fn_name, days,
+                    )
                 })
                 .await
                 .unwrap_or_else(|e| Err(format!("{e}")));
@@ -361,8 +370,9 @@ pub fn FunctionsPanel(props: FunctionsPanelProps) -> Element {
             log_loading.set(true);
             spawn(async move {
                 let rg = az.resource_group.clone();
+                let sub = az.subscription.clone();
                 let result = tokio::task::spawn_blocking(move || {
-                    azure::query_invocation_logs(&rg, &ai_name, &operation_id, days)
+                    azure::query_invocation_logs(&sub, &rg, &ai_name, &operation_id, days)
                 })
                 .await
                 .unwrap_or_else(|e| Err(format!("{e}")));

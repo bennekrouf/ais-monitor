@@ -1104,10 +1104,11 @@ impl App {
         let Some(rg) = self.config.resource_group.clone() else {
             return;
         };
+        let sub = self.config.subscription.clone().unwrap_or_default();
         self.eg_topics = Slot::Loading;
         let tx = self.tx.clone();
         tokio::task::spawn_blocking(move || {
-            let _ = tx.send(Msg::EgTopicsLoaded(azure::list_eventgrid_topics(&rg)));
+            let _ = tx.send(Msg::EgTopicsLoaded(azure::list_eventgrid_topics(&sub, &rg)));
         });
     }
 

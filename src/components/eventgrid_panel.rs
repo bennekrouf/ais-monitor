@@ -48,7 +48,7 @@ pub fn EventGridPanel(props: EventGridPanelProps) -> Element {
     });
 
     // Load from cache immediately, then fetch fresh in background
-    let mut start_fetch = move |rg: String| {
+    let mut start_fetch = move |sub: String, rg: String| {
         // `peek`, not `read`: this runs inside `use_effect`, and subscribing
         // the effect to a signal written on the next line reruns it forever.
         let generation = *fetch_generation.peek() + 1;
@@ -59,7 +59,7 @@ pub fn EventGridPanel(props: EventGridPanelProps) -> Element {
             let mut fresh_topics = Vec::new();
             let mut fresh_sys = Vec::new();
             let mut fresh_err = None;
-            fetch_eg_into(&rg, &mut fresh_topics, &mut fresh_sys, &mut fresh_err).await;
+            fetch_eg_into(&sub, &rg, &mut fresh_topics, &mut fresh_sys, &mut fresh_err).await;
             // A superseded fetch reports nothing at all — not its data, not
             // its error, not even that loading finished.
             if *fetch_generation.peek() != generation {
@@ -81,7 +81,7 @@ pub fn EventGridPanel(props: EventGridPanelProps) -> Element {
                 topics.set(cached.topics);
                 sys_topics.set(cached.sys_topics);
             }
-            start_fetch(rg);
+            start_fetch(az.subscription.clone(), rg);
         }
     });
 
@@ -94,8 +94,16 @@ pub fn EventGridPanel(props: EventGridPanelProps) -> Element {
         cmp_topics.set(vec![]);
         cmp_sys_topics.set(vec![]);
         let rg = profile.resource_group.clone();
+        let sub = profile.subscription.clone();
         spawn(async move {
-            fetch_eg(&rg, &mut cmp_topics, &mut cmp_sys_topics, &mut cmp_error).await;
+            fetch_eg(
+                &sub,
+                &rg,
+                &mut cmp_topics,
+                &mut cmp_sys_topics,
+                &mut cmp_error,
+            )
+            .await;
             cmp_loading.set(false);
         });
     };
@@ -115,11 +123,12 @@ pub fn EventGridPanel(props: EventGridPanelProps) -> Element {
                         title: "Clear cache and reload from Azure",
                         onclick: {
                             let rg = az.resource_group.clone();
+                            let sub = az.subscription.clone();
                             move |_| {
                                 clear_eg_cache(&rg);
                                 topics.set(vec![]);
                                 sys_topics.set(vec![]);
-                                start_fetch(rg.clone());
+                                start_fetch(sub.clone(), rg.clone());
                             }
                         },
                         if *loading.read() { "Refreshing…" } else { "Refresh" }
@@ -207,6 +216,7 @@ pub fn EventGridPanel(props: EventGridPanelProps) -> Element {
 /// result was still wanted, half of it was already on screen. Collecting
 /// first lets the caller decide whether to publish the result at all.
 async fn fetch_eg_into(
+    sub: &str,
     rg: &str,
     topics: &mut Vec<TopicWithSubs>,
     sys_topics: &mut Vec<SysTopicWithSubs>,
@@ -214,8 +224,9 @@ async fn fetch_eg_into(
 ) {
     // Custom topics
     let rg2 = rg.to_string();
+    let sub2 = sub.to_string();
     let custom_result =
-        tokio::task::spawn_blocking(move || azure::list_eventgrid_topics(&rg2)).await;
+        tokio::task::spawn_blocking(move || azure::list_eventgrid_topics(&sub2, &rg2)).await;
 
     match custom_result {
         Ok(Ok(topic_list)) => {
@@ -241,16 +252,18 @@ async fn fetch_eg_into(
 
     // System topics
     let rg3 = rg.to_string();
+    let sub3 = sub.to_string();
     let sys_result =
-        tokio::task::spawn_blocking(move || azure::list_eventgrid_system_topics(&rg3)).await;
+        tokio::task::spawn_blocking(move || azure::list_eventgrid_system_topics(&sub3, &rg3)).await;
 
     if let Ok(Ok(st_list)) = sys_result {
         let mut all = Vec::new();
         for st in &st_list {
             let rg4 = rg.to_string();
+            let sub4 = sub.to_string();
             let name = st.name.clone();
             let subs = tokio::task::spawn_blocking(move || {
-                azure::list_eventgrid_system_topic_subscriptions(&rg4, &name)
+                azure::list_eventgrid_system_topic_subscriptions(&sub4, &rg4, &name)
             })
             .await
             .ok()
@@ -270,6 +283,7 @@ async fn fetch_eg_into(
 /// Signal-writing wrapper, for the compare-environment pane — it has its own
 /// signals and only ever runs one fetch at a time.
 async fn fetch_eg(
+    sub: &str,
     rg: &str,
     topics: &mut Signal<Vec<TopicWithSubs>>,
     sys_topics: &mut Signal<Vec<SysTopicWithSubs>>,
@@ -278,7 +292,7 @@ async fn fetch_eg(
     let mut fresh_topics = Vec::new();
     let mut fresh_sys = Vec::new();
     let mut fresh_err = None;
-    fetch_eg_into(rg, &mut fresh_topics, &mut fresh_sys, &mut fresh_err).await;
+    fetch_eg_into(sub, rg, &mut fresh_topics, &mut fresh_sys, &mut fresh_err).await;
     topics.set(fresh_topics);
     sys_topics.set(fresh_sys);
     error.set(fresh_err);

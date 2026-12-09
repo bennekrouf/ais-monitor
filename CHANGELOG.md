@@ -27,6 +27,15 @@ user sees in the update prompt should all be accounted for.
   opens the logs of one such run. Use it to tell a function that keeps hitting
   the same wall apart from one failing for many different reasons.
 
+### Fixed
+
+- Queue counts, Service Bus actions, Event Grid, Function Apps and Application
+  Insights now always look in the subscription of the profile you opened. They
+  used to follow whichever subscription the Azure CLI had last been switched
+  to, and failed with "Resource group could not be found" when that was a
+  different one. Comparing Event Grid with a profile on another subscription
+  now works too.
+
 ## [0.3.49] - 2026-12-04
 
 ### Added

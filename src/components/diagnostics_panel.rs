@@ -71,6 +71,7 @@ pub fn DiagnosticsPanel(props: DiagnosticsPanelProps) -> Element {
             sb_result.set(None);
             spawn(async move {
                 let rg = az.resource_group.clone();
+                let sub = az.subscription.clone();
                 let ns = az.sb_namespace.clone();
                 if ns.is_empty() {
                     sb_result.set(Some(ProbeResult::Err(
@@ -80,10 +81,11 @@ pub fn DiagnosticsPanel(props: DiagnosticsPanelProps) -> Element {
                     return;
                 }
                 let rg2 = rg.clone();
+                let sub2 = sub.clone();
                 let ns2 = ns.clone();
                 let queue_for_conn = queue.clone();
                 let conn = tokio::task::spawn_blocking(move || {
-                    azure::sb_get_connection_string_for(&rg2, &ns2, Some(&queue_for_conn))
+                    azure::sb_get_connection_string_for(&sub2, &rg2, &ns2, Some(&queue_for_conn))
                 })
                 .await
                 .unwrap_or_else(|e| Err(format!("{e}")));

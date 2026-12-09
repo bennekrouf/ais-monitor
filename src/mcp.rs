@@ -270,7 +270,7 @@ fn on_connection(
         "queue_status" => {
             let namespace = namespace(c)?;
             let queue = required(args, "queue")?;
-            let q = azure::check_queue(namespace, rg, queue)?;
+            let q = azure::check_queue(sub, namespace, rg, queue)?;
             Ok(json!({
                 "queue": q.name,
                 "active": q.active,
@@ -285,7 +285,7 @@ fn on_connection(
                 (n as usize).clamp(1, DEAD_LETTERS_MAX)
             });
             // Fetched and used here; never part of an answer.
-            let conn = azure::sb_get_connection_string_for(rg, namespace, Some(queue))?;
+            let conn = azure::sb_get_connection_string_for(sub, rg, namespace, Some(queue))?;
             let messages = runtime.block_on(azure::sb_peek_dead_letters(&conn, queue, max))?;
             Ok(json!({
                 "queue": queue,
@@ -436,13 +436,13 @@ fn function_errors(args: &Value, sub: &str, rg: &str) -> Result<Value, String> {
     };
     let function = args["function"].as_str().unwrap_or("");
     let days = args["days"].as_u64().map_or(1, |n| (n as u32).clamp(1, 30));
-    let insights = azure::find_app_insights(rg)?;
+    let insights = azure::find_app_insights(sub, rg)?;
     let Some(app_insights) = insights.first() else {
         return Err(format!(
             "No Application Insights resource in {rg}, so function errors can't be read."
         ));
     };
-    let errors = azure::query_function_errors(rg, app_insights, function_app, function, days)?;
+    let errors = azure::query_function_errors(sub, rg, app_insights, function_app, function, days)?;
     Ok(json!({
         "function_app": function_app,
         "application_insights": app_insights,

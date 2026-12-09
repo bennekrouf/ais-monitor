@@ -96,7 +96,7 @@ pub fn probe_chain(
     // subscription-wide.
     if !sb_namespace.is_empty() && halt != Some(ProbeHalt::Throttled) {
         for q in queue_names {
-            match azure::check_queue(sb_namespace, rg, q) {
+            match azure::check_queue(sub, sb_namespace, rg, q) {
                 Ok(qi) => {
                     dl_total += qi.dead_letter;
                     queues.insert(

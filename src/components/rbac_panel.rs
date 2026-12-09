@@ -141,12 +141,14 @@ pub fn RbacPanel(props: RbacPanelProps) -> Element {
             assign_error.set(None);
             spawn(async move {
                 let rg = az.resource_group.clone();
+                let sub = az.subscription.clone();
                 let result: Result<(), String> =
                     tokio::task::spawn_blocking(move || match p.kind {
                         RoleKind::Arm => {
                             azure::assign_role_arm(&p.principal_id, &p.arm_role, &p.arm_scope)
                         }
                         RoleKind::CosmosData => azure::assign_cosmos_data_role(
+                            &sub,
                             &rg,
                             &p.cosmos_account,
                             &p.principal_id,

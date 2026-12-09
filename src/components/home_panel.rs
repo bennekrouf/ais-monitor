@@ -581,10 +581,11 @@ pub fn HomePanel(props: HomePanelProps) -> Element {
                         let mut pending = Vec::with_capacity(group.len());
                         for q in group {
                             let rg = az.resource_group.clone();
+                            let sub = az.subscription.clone();
                             let ns = ns.clone();
                             let q = q.clone();
                             pending.push(tokio::task::spawn_blocking(move || {
-                                let r = azure::check_queue(&ns, &rg, &q);
+                                let r = azure::check_queue(&sub, &ns, &rg, &q);
                                 (q, r)
                             }));
                         }
