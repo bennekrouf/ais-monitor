@@ -3419,9 +3419,217 @@ fn severity_label(level: Option<i64>) -> &'static str {
     }
 }
 
+/// One cause of failed invocations, grouped from what the function logged.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct FailureReason {
+    /// The last warning, error or exception the invocation wrote, with
+    /// numbers and ids masked so occurrences of the same cause group together.
+    /// A fixed label when the invocation logged none of those.
+    pub reason: String,
+    /// Failed invocations, corrected for Application Insights sampling.
+    pub count: i64,
+    pub first: String,
+    pub last: String,
+    /// One invocation with this cause, for opening its logs.
+    pub example_operation_id: String,
+    /// Failures per time bucket over the whole range, oldest first.
+    pub buckets: Vec<i64>,
+}
+
+/// Width of one bucket for a range in days: hours for a day, quarter days for
+/// a week, days beyond that. Keeps the series between 24 and 90 bars.
+pub fn failure_bucket_hours(days: u32) -> u32 {
+    match days {
+        0..=1 => 1,
+        2..=7 => 6,
+        _ => 24,
+    }
+}
+
+/// Failed invocations of one function over `days`, grouped by cause, most
+/// frequent first.
+pub fn query_failure_reasons(
+    rg: &str,
+    app_insights: &str,
+    function_app: &str,
+    function_name: &str,
+    days: u32,
+) -> Result<Vec<FailureReason>, String> {
+    let step = failure_bucket_hours(days);
+    let query = failure_reasons_query(function_app, function_name, days, step);
+    let rows = app_insights_rows(rg, app_insights, &query)?;
+    let now = chrono::Utc::now();
+    Ok(rows
+        .iter()
+        .filter_map(|r| parse_failure_reason(r, now, days, step))
+        .collect())
+}
+
+fn failure_reasons_query(function_app: &str, function_name: &str, days: u32, step: u32) -> String {
+    // Requests are sampled: itemCount is how many real invocations one row
+    // stands for, so counts sum it rather than counting rows.
+    format!(
+        "let window = ago({days}d); \
+         let failed = requests \
+         | where timestamp > window \
+         | where cloud_RoleName == '{app}' and operation_Name == '{func}' and success == false \
+         | project timestamp, operation_Id, resultCode, itemCount; \
+         let ops = failed | distinct operation_Id; \
+         let warned = traces \
+         | where timestamp > window and severityLevel >= 2 and operation_Id in (ops) \
+         | summarize arg_max(timestamp, message) by operation_Id \
+         | project operation_Id, warning = message; \
+         let thrown = exceptions \
+         | where timestamp > window and operation_Id in (ops) \
+         | summarize arg_max(timestamp, type, outerMessage) by operation_Id \
+         | project operation_Id, exception = strcat(type, ': ', outerMessage); \
+         failed \
+         | join kind=leftouter warned on operation_Id \
+         | join kind=leftouter thrown on operation_Id \
+         | extend raw = coalesce(warning, exception) \
+         | extend reason = iff(isempty(raw), \
+             strcat('HTTP ', resultCode, ', no warning or exception logged'), \
+             substring(replace_regex(replace_regex(raw, \
+               @'[0-9a-fA-F]{{8}}-[0-9a-fA-F]{{4}}-[0-9a-fA-F]{{4}}-[0-9a-fA-F]{{4}}-[0-9a-fA-F]{{12}}', '<id>'), \
+               @'[0-9]+', '#'), 0, 200)) \
+         | summarize n = sum(itemCount), f = min(timestamp), l = max(timestamp), ex = take_any(operation_Id) \
+             by reason, b = bin(timestamp, {step}h) \
+         | summarize total = sum(n), first = min(f), last = max(l), example = take_any(ex), \
+             buckets = make_list(pack_array(b, n)) by reason \
+         | order by total desc \
+         | take 20",
+        app = kql_str(function_app),
+        func = kql_str(function_name),
+    )
+}
+
+/// Row shape: reason, total, first, last, example, buckets as
+/// `[[bucket_start, count], …]`. `buckets` may arrive as a JSON string from
+/// some CLI versions.
+fn parse_failure_reason(
+    row: &serde_json::Value,
+    now: chrono::DateTime<chrono::Utc>,
+    days: u32,
+    step_hours: u32,
+) -> Option<FailureReason> {
+    let arr = row.as_array()?;
+    let raw_buckets = match arr.get(5)? {
+        serde_json::Value::String(s) => serde_json::from_str(s).unwrap_or_default(),
+        v => v.clone(),
+    };
+    let points: Vec<(String, i64)> = raw_buckets
+        .as_array()
+        .map(|xs| {
+            xs.iter()
+                .filter_map(|p| {
+                    let p = p.as_array()?;
+                    Some((p.first()?.as_str()?.to_string(), json_i64(p.get(1)?)))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(FailureReason {
+        reason: arr.first()?.as_str()?.to_string(),
+        count: json_i64(arr.get(1)?),
+        first: arr.get(2)?.as_str().unwrap_or("").to_string(),
+        last: arr.get(3)?.as_str().unwrap_or("").to_string(),
+        example_operation_id: arr.get(4)?.as_str().unwrap_or("").to_string(),
+        buckets: fill_buckets(&points, now, days, step_hours),
+    })
+}
+
+/// Numbers come back as JSON numbers, but `sum()` over a long can be rendered
+/// as a float or a string depending on the CLI version.
+fn json_i64(v: &serde_json::Value) -> i64 {
+    v.as_i64()
+        .or_else(|| v.as_f64().map(|f| f as i64))
+        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+        .unwrap_or(0)
+}
+
+/// Lay sparse `(bucket_start, count)` points onto a dense series covering the
+/// last `days`, so buckets without failures draw as zero rather than vanish.
+fn fill_buckets(
+    points: &[(String, i64)],
+    now: chrono::DateTime<chrono::Utc>,
+    days: u32,
+    step_hours: u32,
+) -> Vec<i64> {
+    let step = i64::from(step_hours.max(1)) * 3600;
+    let len = ((i64::from(days.max(1)) * 86_400) / step) as usize + 1;
+    // The last bucket is the one `now` falls in, aligned the way KQL's bin()
+    // aligns: on multiples of the step since the Unix epoch.
+    let last_start = now.timestamp().div_euclid(step) * step;
+    let first_start = last_start - (len as i64 - 1) * step;
+    let mut out = vec![0; len];
+    for (ts, n) in points {
+        let Ok(t) = chrono::DateTime::parse_from_rfc3339(ts) else {
+            continue;
+        };
+        let idx = (t.timestamp() - first_start).div_euclid(step);
+        if (0..len as i64).contains(&idx) {
+            out[idx as usize] += n;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ts(s: &str) -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::parse_from_rfc3339(s)
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+    }
+
+    #[test]
+    fn failure_buckets_are_dense_and_end_at_now() {
+        let now = ts("2026-12-09T10:30:00Z");
+        let points = vec![
+            ("2026-12-09T10:00:00Z".to_string(), 3),
+            ("2026-12-09T07:00:00Z".to_string(), 2),
+        ];
+        let b = fill_buckets(&points, now, 1, 1);
+        assert_eq!(b.len(), 25);
+        assert_eq!(b[24], 3);
+        assert_eq!(b[21], 2);
+        assert_eq!(b.iter().sum::<i64>(), 5);
+    }
+
+    #[test]
+    fn failure_buckets_drop_points_outside_the_range() {
+        let now = ts("2026-12-09T10:30:00Z");
+        let points = vec![("2026-11-01T00:00:00Z".to_string(), 9)];
+        assert!(fill_buckets(&points, now, 1, 1).iter().all(|n| *n == 0));
+    }
+
+    #[test]
+    fn failure_reason_row_parses_string_buckets_and_float_counts() {
+        let now = ts("2026-12-09T10:30:00Z");
+        let row = serde_json::json!([
+            "ZSIH ZUPDTICK mismatch: payload=#, replic=#",
+            7.0,
+            "2026-12-09T08:01:00Z",
+            "2026-12-09T10:05:00Z",
+            "op-1",
+            "[[\"2026-12-09T10:00:00Z\", 4], [\"2026-12-09T08:00:00Z\", \"3\"]]"
+        ]);
+        let r = parse_failure_reason(&row, now, 1, 1).unwrap();
+        assert_eq!(r.count, 7);
+        assert_eq!(r.example_operation_id, "op-1");
+        assert_eq!(r.buckets[24], 4);
+        assert_eq!(r.buckets[22], 3);
+    }
+
+    #[test]
+    fn failure_query_escapes_names_and_keeps_regex_quantifiers() {
+        let q = failure_reasons_query("app'x", "Fn", 7, 6);
+        assert!(q.contains("cloud_RoleName == 'app\\'x'"));
+        assert!(q.contains("[0-9a-fA-F]{8}-"));
+        assert!(q.contains("bin(timestamp, 6h)"));
+    }
 
     fn action(name: &str, start: Option<&str>) -> ActionInfo {
         ActionInfo {

@@ -16,6 +16,17 @@ Each heading is dated on the day its tag was pushed. Releases that carried only
 build or packaging work say so rather than being hidden: the version numbers a
 user sees in the update prompt should all be accounted for.
 
+## [Unreleased]
+
+### Added
+
+- Clicking a function's error count in the **Functions** tab now groups its
+  failed runs by cause first: the last warning or exception each run logged,
+  with numbers and ids masked so repeats of the same problem add up. Each
+  cause shows how many runs failed that way, when, and the last time, and
+  opens the logs of one such run. Use it to tell a function that keeps hitting
+  the same wall apart from one failing for many different reasons.
+
 ## [0.3.49] - 2026-12-04
 
 ### Added

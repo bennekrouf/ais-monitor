@@ -1,7 +1,7 @@
 use crate::components::chain_detail::AzConfig;
 use crate::services::azure::{
-    self, FunctionApp, FunctionDetail, FunctionError, FunctionInvocation, FunctionMetrics,
-    InvocationLogLine,
+    self, FailureReason, FunctionApp, FunctionDetail, FunctionError, FunctionInvocation,
+    FunctionMetrics, InvocationLogLine,
 };
 use crate::services::functions_cache;
 use dioxus::prelude::*;
@@ -61,6 +61,10 @@ pub fn FunctionsPanel(props: FunctionsPanelProps) -> Element {
     let mut error_key: Signal<Option<(String, String)>> = use_signal(|| None);
     let mut error_details: Signal<Vec<FunctionError>> = use_signal(Vec::new);
     let mut error_details_loading: Signal<bool> = use_signal(|| false);
+    // Same drill-down, failures grouped by the cause each invocation logged.
+    let mut reasons: Signal<Vec<FailureReason>> = use_signal(Vec::new);
+    let mut reasons_loading: Signal<bool> = use_signal(|| false);
+    let mut reasons_error: Signal<Option<String>> = use_signal(|| None);
     // Invocations drill-down: (app_name, function_name) → recent runs, and
     // within it one run's log lines keyed by its operation id.
     let mut inv_key: Signal<Option<(String, String)>> = use_signal(|| None);
@@ -84,6 +88,7 @@ pub fn FunctionsPanel(props: FunctionsPanelProps) -> Element {
     // must not leave the second row showing the first function's runs.
     let mut inv_guard = crate::hooks::fetch_guard::use_fetch_guard();
     let mut log_guard = crate::hooks::fetch_guard::use_fetch_guard();
+    let mut reasons_guard = crate::hooks::fetch_guard::use_fetch_guard();
 
     // Auto-discover on mount: paint cached snapshot instantly, then refresh.
     use_effect({
@@ -247,6 +252,7 @@ pub fn FunctionsPanel(props: FunctionsPanelProps) -> Element {
             let key = (app_name.clone(), fn_name.clone());
             // Toggle off if same key clicked again
             if error_key.read().as_ref() == Some(&key) {
+                reasons_guard.begin();
                 error_key.set(None);
                 return;
             }
@@ -254,6 +260,30 @@ pub fn FunctionsPanel(props: FunctionsPanelProps) -> Element {
             error_key.set(Some(key));
             error_details.set(Vec::new());
             error_details_loading.set(true);
+            reasons.set(Vec::new());
+            reasons_error.set(None);
+            reasons_loading.set(true);
+            let token = reasons_guard.begin();
+            {
+                let rg = az.resource_group.clone();
+                let (ai_name, app_name, fn_name) =
+                    (ai_name.clone(), app_name.clone(), fn_name.clone());
+                spawn(async move {
+                    let result = tokio::task::spawn_blocking(move || {
+                        azure::query_failure_reasons(&rg, &ai_name, &app_name, &fn_name, days)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(format!("{e}")));
+                    if !reasons_guard.is_current(token) {
+                        return;
+                    }
+                    match result {
+                        Ok(rows) => reasons.set(rows),
+                        Err(e) => reasons_error.set(Some(e)),
+                    }
+                    reasons_loading.set(false);
+                });
+            }
             spawn(async move {
                 let rg = az.resource_group.clone();
                 let result = tokio::task::spawn_blocking(move || {
@@ -418,6 +448,10 @@ pub fn FunctionsPanel(props: FunctionsPanelProps) -> Element {
     let active_error_key = error_key.read().clone();
     let err_details = error_details.read().clone();
     let err_loading = *error_details_loading.read();
+    let reason_rows = reasons.read().clone();
+    let reasons_busy = *reasons_loading.read();
+    let reasons_err = reasons_error.read().clone();
+    let bucket_hours = azure::failure_bucket_hours(days);
     let active_inv_key = inv_key.read().clone();
     let invs = invocations.read().clone();
     let invs_loading = *inv_loading.read();
@@ -646,6 +680,78 @@ pub fn FunctionsPanel(props: FunctionsPanelProps) -> Element {
                                                             tr { class: "func-error-detail-row",
                                                                 td { colspan: "{col_span}",
                                                                     div { class: "func-error-detail-panel",
+                                                                        div { class: "func-reasons",
+                                                                            div { class: "func-reasons-title",
+                                                                                "Failures by cause"
+                                                                                span { class: "func-reasons-hint",
+                                                                                    "grouped by the last warning or exception each failed run logged · one bar = {bucket_label(bucket_hours)}"
+                                                                                }
+                                                                            }
+                                                                            if reasons_busy {
+                                                                                div { class: "func-error-loading", "Grouping failures…" }
+                                                                            } else if let Some(e) = reasons_err.clone() {
+                                                                                div { class: "az-error", "{e}" }
+                                                                            } else if reason_rows.is_empty() {
+                                                                                div { class: "func-error-empty", "No failed runs in the selected range." }
+                                                                            } else {
+                                                                                table { class: "func-error-table func-reasons-table",
+                                                                                    thead {
+                                                                                        tr {
+                                                                                            th { "Cause" }
+                                                                                            th { class: "func-th-num", "Failures" }
+                                                                                            th { "Over time" }
+                                                                                            th { "Last seen" }
+                                                                                            th { }
+                                                                                        }
+                                                                                    }
+                                                                                    tbody {
+                                                                                        for r in &reason_rows {
+                                                                                            {
+                                                                                            let op = r.example_operation_id.clone();
+                                                                                            let is_open = !op.is_empty() && active_log_op.as_deref() == Some(op.as_str());
+                                                                                            let mut fetch_logs = fetch_logs.clone();
+                                                                                            let row_class = if is_open { "func-inv-row open" } else { "func-inv-row" };
+                                                                                            rsx! {
+                                                                                            tr {
+                                                                                                class: "{row_class}",
+                                                                                                title: "Show the logs of one run that failed this way",
+                                                                                                onclick: move |_| if !op.is_empty() { fetch_logs(op.clone()) },
+                                                                                                td { class: "func-error-msg", "{r.reason}" }
+                                                                                                td { class: "func-td-num func-errors has-errors", "{r.count}" }
+                                                                                                td { FailureBars { buckets: r.buckets.clone() } }
+                                                                                                td { class: "func-error-ts", { format_last_run(&r.last) } }
+                                                                                                td { class: "func-inv-caret", if is_open { "▴" } else { "▾" } }
+                                                                                            }
+                                                                                            if is_open {
+                                                                                                tr { class: "func-error-detail-row",
+                                                                                                    td { colspan: "5",
+                                                                                                        div { class: "func-log-panel",
+                                                                                                            if logs_loading {
+                                                                                                                div { class: "func-error-loading", "Fetching logs…" }
+                                                                                                            } else if let Some(e) = logs_error.clone() {
+                                                                                                                div { class: "az-error", "{e}" }
+                                                                                                            } else if logs.is_empty() {
+                                                                                                                div { class: "func-error-empty", "No log lines for this run." }
+                                                                                                            } else {
+                                                                                                                for line in &logs {
+                                                                                                                    div { class: "func-log-line",
+                                                                                                                        span { class: "func-error-ts", { format_log_time(&line.timestamp) } }
+                                                                                                                        span { class: level_class(&line.level), "{line.level}" }
+                                                                                                                        span { class: "func-log-msg", "{line.message}" }
+                                                                                                                    }
+                                                                                                                }
+                                                                                                            }
+                                                                                                        }
+                                                                                                    }
+                                                                                                }
+                                                                                            }
+                                                                                            }}
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                        div { class: "func-reasons-title", "Latest failed runs" }
                                                                         if err_loading {
                                                                             div { class: "func-error-loading", "Fetching error details…" }
                                                                         } else if err_details.is_empty() {
@@ -886,6 +992,63 @@ pub fn FunctionsPanel(props: FunctionsPanelProps) -> Element {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn level_class(level: &str) -> &'static str {
+    match level {
+        "Error" | "Critical" => "func-log-level err",
+        "Warning" => "func-log-level warn",
+        _ => "func-log-level",
+    }
+}
+
+fn bucket_label(hours: u32) -> String {
+    match hours {
+        1 => "1 hour".into(),
+        24 => "1 day".into(),
+        h => format!("{h} hours"),
+    }
+}
+
+#[derive(Props, Clone, PartialEq)]
+struct FailureBarsProps {
+    buckets: Vec<i64>,
+}
+
+/// Failures per bucket as bars, scaled to the busiest bucket of this cause.
+#[component]
+fn FailureBars(props: FailureBarsProps) -> Element {
+    const W: f64 = 120.0;
+    const H: f64 = 18.0;
+    let n = props.buckets.len();
+    let max = props.buckets.iter().copied().max().unwrap_or(0);
+    if n == 0 || max == 0 {
+        return rsx! {};
+    }
+    let bar_w = W / n as f64;
+    let title = format!("busiest bucket: {max} failures");
+    rsx! {
+        span { class: "func-bars-wrap", title: "{title}",
+            svg {
+                class: "func-bars",
+                width: "{W}",
+                height: "{H}",
+                view_box: "0 0 {W} {H}",
+                preserve_aspect_ratio: "none",
+                for (i, v) in props.buckets.iter().enumerate() {
+                    if *v > 0 {
+                        {
+                            let h = (*v as f64 / max as f64 * (H - 1.0)).max(1.5);
+                            let x = i as f64 * bar_w;
+                            let y = H - h;
+                            let w = (bar_w - 0.4).max(0.6);
+                            rsx! { rect { x: "{x:.2}", y: "{y:.2}", width: "{w:.2}", height: "{h:.2}" } }
                         }
                     }
                 }
