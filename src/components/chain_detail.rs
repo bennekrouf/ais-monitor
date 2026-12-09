@@ -123,6 +123,12 @@ pub struct AzConfig {
     /// Optional Azure DevOps project name, paired with `devops_org`.
     #[serde(default)]
     pub devops_project: String,
+    /// Optional Fabric Lakehouse the Sage X3 replication monitor writes its
+    /// checks to (table `health_replication_db`): the Lakehouse URL from the
+    /// Fabric portal, or `<workspace id>/<lakehouse id>`. Empty hides nothing
+    /// but leaves the Replication tab explaining how to set it.
+    #[serde(default)]
+    pub replication_lakehouse: String,
 }
 
 #[component]

@@ -14,6 +14,7 @@ pub mod login_banner;
 pub mod mcp_dialog;
 pub mod observability_panel;
 pub mod rbac_panel;
+pub mod replication_panel;
 pub mod resource_health_panel;
 pub mod trigger_panel;
 pub mod variable_group_panel;

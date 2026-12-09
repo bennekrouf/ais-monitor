@@ -49,6 +49,7 @@ pub fn Welcome(props: WelcomeProps) -> Element {
     let mut app_config_store_input = use_signal(String::new);
     let mut devops_org_input = use_signal(String::new);
     let mut devops_project_input = use_signal(String::new);
+    let mut replication_lakehouse_input = use_signal(String::new);
     let mut error_msg = use_signal(|| Option::<String>::None);
     let mut show_form = use_signal(|| false);
     let mut editing_profile = use_signal(|| Option::<usize>::None);
@@ -381,6 +382,7 @@ pub fn Welcome(props: WelcomeProps) -> Element {
                                                                 app_config_store_input.set(p.app_config_store.clone());
                                                                 devops_org_input.set(p.devops_org.clone());
                                                                 devops_project_input.set(p.devops_project.clone());
+                                                                replication_lakehouse_input.set(p.replication_lakehouse.clone());
                                                                 editing_profile.set(Some(idx));
                                                                 show_form.set(true);
                                                             },
@@ -721,6 +723,15 @@ pub fn Welcome(props: WelcomeProps) -> Element {
                                     }
                                 }
                             }
+                            div { class: "az-field",
+                                label { "Sage X3 replication monitor (optional — leave empty: the Replication tab finds it in Fabric)" }
+                                input {
+                                    r#type: "text",
+                                    placeholder: "https://app.fabric.microsoft.com/groups/<workspace>/lakehouses/<lakehouse>",
+                                    value: "{replication_lakehouse_input.read()}",
+                                    oninput: move |e| replication_lakehouse_input.set(e.value().clone()),
+                                }
+                            }
 
                             {
                                 let err = error_msg.read().clone();
@@ -753,6 +764,7 @@ pub fn Welcome(props: WelcomeProps) -> Element {
                                                 app_config_store: app_config_store_input.read().trim().to_string(),
                                                 devops_org: devops_org_input.read().trim().to_string(),
                                                 devops_project: devops_project_input.read().trim().to_string(),
+                                                replication_lakehouse: replication_lakehouse_input.read().trim().to_string(),
                                             };
                                             profiles.set(upsert_profile(&config));
                                             show_form.set(false);
@@ -883,6 +895,15 @@ pub fn Welcome(props: WelcomeProps) -> Element {
                                     }
                                 }
                             }
+                            div { class: "az-field",
+                                label { "Sage X3 replication monitor (optional — leave empty: the Replication tab finds it in Fabric)" }
+                                input {
+                                    r#type: "text",
+                                    placeholder: "https://app.fabric.microsoft.com/groups/<workspace>/lakehouses/<lakehouse>",
+                                    value: "{replication_lakehouse_input.read()}",
+                                    oninput: move |e| replication_lakehouse_input.set(e.value().clone()),
+                                }
+                            }
                             {
                                 let err = error_msg.read().clone();
                                 if let Some(msg) = err {
@@ -907,6 +928,7 @@ pub fn Welcome(props: WelcomeProps) -> Element {
                                                             app_config_store: app_config_store_input.read().trim().to_string(),
                                                             devops_org: devops_org_input.read().trim().to_string(),
                                                             devops_project: devops_project_input.read().trim().to_string(),
+                                                            replication_lakehouse: replication_lakehouse_input.read().trim().to_string(),
                                                         };
                                                         // Address the profile being edited by identity, not by
                                                         // its index in this window's stale copy of the list.
@@ -957,6 +979,7 @@ pub fn Welcome(props: WelcomeProps) -> Element {
                                                 app_config_store: app_config_store_input.read().trim().to_string(),
                                                 devops_org: devops_org_input.read().trim().to_string(),
                                                 devops_project: devops_project_input.read().trim().to_string(),
+                                                replication_lakehouse: replication_lakehouse_input.read().trim().to_string(),
                                             };
 
                                             if !is_logged_in {
@@ -1090,7 +1113,7 @@ fn mutate_profiles(f: impl FnOnce(&mut Vec<AzConfig>)) -> Vec<AzConfig> {
 }
 
 /// Insert `config`, or replace the existing profile with the same identity.
-fn upsert_profile(config: &AzConfig) -> Vec<AzConfig> {
+pub(crate) fn upsert_profile(config: &AzConfig) -> Vec<AzConfig> {
     let key = profile_key(config);
     mutate_profiles(
         |profiles| match profiles.iter().position(|p| profile_key(p) == key) {

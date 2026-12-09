@@ -16,6 +16,22 @@ Each heading is dated on the day its tag was pushed. Releases that carried only
 build or packaging work say so rather than being hidden: the version numbers a
 user sees in the update prompt should all be accounted for.
 
+## [Unreleased]
+
+### Added
+
+- A **Replication** tab (🔁) shows the health of the Sage X3 replication as
+  its Fabric monitor last recorded it: overall status, how long ago the check
+  ran, latency of each subscription against its threshold, last sync, tables
+  that failed or whose row counts drift from the source, and the latest
+  distribution activity. There is nothing to configure: the tab looks for the
+  monitor in the Fabric workspaces you can see, takes the one matching the
+  profile's environment (prd, stg, dev) and remembers it in the profile; when
+  none matches, it lists what it found and you pick one. The data is read from
+  the Lakehouse's OneLake files, never its SQL endpoint, and needs the Viewer
+  role on the Fabric workspace. A monitor that has gone quiet is called out,
+  so an old "healthy" is not mistaken for a current one.
+
 ## [0.3.50] - 2026-12-09
 
 ### Added
