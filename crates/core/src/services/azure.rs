@@ -166,6 +166,19 @@ pub fn az_command(args: &[&str]) -> AzCommand {
     }
 }
 
+/// `az_command` for an ARM call scoped to a resource group: names the
+/// profile's subscription explicitly, so the call does not depend on whichever
+/// subscription `az account set` last left as the CLI default. Each window can
+/// hold a profile on a different subscription, so this cannot be a global.
+/// An empty `sub` falls back to the CLI default.
+pub fn az_command_in(sub: &str, args: &[&str]) -> AzCommand {
+    let mut all: Vec<&str> = args.to_vec();
+    if !sub.is_empty() && !args.contains(&"--subscription") {
+        all.extend_from_slice(&["--subscription", sub]);
+    }
+    az_command(&all)
+}
+
 /// How long any single `az` invocation may run before it is killed.
 ///
 /// `az` launched from a GUI process has no terminal: if it decides the token
@@ -1519,20 +1532,28 @@ pub fn get_workflow_definition(
 }
 
 /// Get queue message counts (blocking)
-pub fn check_queue(sb_namespace: &str, rg: &str, queue_name: &str) -> Result<QueueInfo, String> {
-    let output = az_command(&[
-        "servicebus",
-        "queue",
-        "show",
-        "--namespace-name",
-        sb_namespace,
-        "--resource-group",
-        rg,
-        "--name",
-        queue_name,
-        "--output",
-        "json",
-    ])
+pub fn check_queue(
+    sub: &str,
+    sb_namespace: &str,
+    rg: &str,
+    queue_name: &str,
+) -> Result<QueueInfo, String> {
+    let output = az_command_in(
+        sub,
+        &[
+            "servicebus",
+            "queue",
+            "show",
+            "--namespace-name",
+            sb_namespace,
+            "--resource-group",
+            rg,
+            "--name",
+            queue_name,
+            "--output",
+            "json",
+        ],
+    )
     .output()
     .map_err(|e| format!("az sb failed: {e}"))?;
 
@@ -1568,32 +1589,36 @@ pub fn check_queue(sb_namespace: &str, rg: &str, queue_name: &str) -> Result<Que
 /// rule and behaves exactly as before. `queue` is `None` for callers that
 /// genuinely operate at namespace scope.
 pub fn sb_get_connection_string_for(
+    sub: &str,
     rg: &str,
     namespace: &str,
     queue: Option<&str>,
 ) -> Result<String, String> {
     if let Some(queue) = queue.filter(|q| !q.is_empty()) {
-        if let Some(cs) = sb_queue_scoped_connection_string(rg, namespace, queue) {
+        if let Some(cs) = sb_queue_scoped_connection_string(sub, rg, namespace, queue) {
             return Ok(cs);
         }
     }
-    let output = az_command(&[
-        "servicebus",
-        "namespace",
-        "authorization-rule",
-        "keys",
-        "list",
-        "--resource-group",
-        rg,
-        "--namespace-name",
-        namespace,
-        "--name",
-        "RootManageSharedAccessKey",
-        "--query",
-        "primaryConnectionString",
-        "-o",
-        "tsv",
-    ])
+    let output = az_command_in(
+        sub,
+        &[
+            "servicebus",
+            "namespace",
+            "authorization-rule",
+            "keys",
+            "list",
+            "--resource-group",
+            rg,
+            "--namespace-name",
+            namespace,
+            "--name",
+            "RootManageSharedAccessKey",
+            "--query",
+            "primaryConnectionString",
+            "-o",
+            "tsv",
+        ],
+    )
     .output()
     .map_err(|e| format!("az failed: {e}"))?;
     if !output.status.success() {
@@ -1607,23 +1632,31 @@ pub fn sb_get_connection_string_for(
 /// Returns `None` — not an error — for every failure mode, because "this
 /// queue has no rule of its own" is the common case and must fall through to
 /// the namespace key rather than surfacing as a broken feature.
-fn sb_queue_scoped_connection_string(rg: &str, namespace: &str, queue: &str) -> Option<String> {
-    let list = az_command(&[
-        "servicebus",
-        "queue",
-        "authorization-rule",
-        "list",
-        "--resource-group",
-        rg,
-        "--namespace-name",
-        namespace,
-        "--queue-name",
-        queue,
-        "--query",
-        "[0].name",
-        "-o",
-        "tsv",
-    ])
+fn sb_queue_scoped_connection_string(
+    sub: &str,
+    rg: &str,
+    namespace: &str,
+    queue: &str,
+) -> Option<String> {
+    let list = az_command_in(
+        sub,
+        &[
+            "servicebus",
+            "queue",
+            "authorization-rule",
+            "list",
+            "--resource-group",
+            rg,
+            "--namespace-name",
+            namespace,
+            "--queue-name",
+            queue,
+            "--query",
+            "[0].name",
+            "-o",
+            "tsv",
+        ],
+    )
     .output()
     .ok()?;
     if !list.status.success() {
@@ -1634,25 +1667,28 @@ fn sb_queue_scoped_connection_string(rg: &str, namespace: &str, queue: &str) -> 
         return None;
     }
 
-    let keys = az_command(&[
-        "servicebus",
-        "queue",
-        "authorization-rule",
-        "keys",
-        "list",
-        "--resource-group",
-        rg,
-        "--namespace-name",
-        namespace,
-        "--queue-name",
-        queue,
-        "--name",
-        &rule,
-        "--query",
-        "primaryConnectionString",
-        "-o",
-        "tsv",
-    ])
+    let keys = az_command_in(
+        sub,
+        &[
+            "servicebus",
+            "queue",
+            "authorization-rule",
+            "keys",
+            "list",
+            "--resource-group",
+            rg,
+            "--namespace-name",
+            namespace,
+            "--queue-name",
+            queue,
+            "--name",
+            &rule,
+            "--query",
+            "primaryConnectionString",
+            "-o",
+            "tsv",
+        ],
+    )
     .output()
     .ok()?;
     if !keys.status.success() {
@@ -2178,16 +2214,22 @@ pub struct EventGridSystemTopic {
 }
 
 /// List EventGrid system topics in a resource group (blocking)
-pub fn list_eventgrid_system_topics(rg: &str) -> Result<Vec<EventGridSystemTopic>, String> {
-    let output = az_command(&[
-        "eventgrid",
-        "system-topic",
-        "list",
-        "--resource-group",
-        rg,
-        "--output",
-        "json",
-    ])
+pub fn list_eventgrid_system_topics(
+    sub: &str,
+    rg: &str,
+) -> Result<Vec<EventGridSystemTopic>, String> {
+    let output = az_command_in(
+        sub,
+        &[
+            "eventgrid",
+            "system-topic",
+            "list",
+            "--resource-group",
+            rg,
+            "--output",
+            "json",
+        ],
+    )
     .output()
     .map_err(|e| format!("az eventgrid failed: {e}"))?;
 
@@ -2222,21 +2264,25 @@ pub fn list_eventgrid_system_topics(rg: &str) -> Result<Vec<EventGridSystemTopic
 
 /// List event subscriptions under a system topic (blocking)
 pub fn list_eventgrid_system_topic_subscriptions(
+    sub: &str,
     rg: &str,
     topic_name: &str,
 ) -> Result<Vec<EventGridSubscription>, String> {
-    let output = az_command(&[
-        "eventgrid",
-        "system-topic",
-        "event-subscription",
-        "list",
-        "--resource-group",
-        rg,
-        "--system-topic-name",
-        topic_name,
-        "--output",
-        "json",
-    ])
+    let output = az_command_in(
+        sub,
+        &[
+            "eventgrid",
+            "system-topic",
+            "event-subscription",
+            "list",
+            "--resource-group",
+            rg,
+            "--system-topic-name",
+            topic_name,
+            "--output",
+            "json",
+        ],
+    )
     .output()
     .map_err(|e| format!("az eventgrid failed: {e}"))?;
 
@@ -2513,16 +2559,19 @@ pub fn get_cost_mtd(sub: &str, rg: &str) -> Result<(f64, String), String> {
 }
 
 /// List EventGrid topics in a resource group (blocking)
-pub fn list_eventgrid_topics(rg: &str) -> Result<Vec<EventGridTopic>, String> {
-    let output = az_command(&[
-        "eventgrid",
-        "topic",
-        "list",
-        "--resource-group",
-        rg,
-        "--output",
-        "json",
-    ])
+pub fn list_eventgrid_topics(sub: &str, rg: &str) -> Result<Vec<EventGridTopic>, String> {
+    let output = az_command_in(
+        sub,
+        &[
+            "eventgrid",
+            "topic",
+            "list",
+            "--resource-group",
+            rg,
+            "--output",
+            "json",
+        ],
+    )
     .output()
     .map_err(|e| format!("az eventgrid failed: {e}"))?;
 
@@ -2657,11 +2706,11 @@ pub struct EgLink {
 
 /// Build a map from destination queue name → EgLink.
 /// Fetches all custom topics + system topics and their subscriptions.
-pub fn build_eg_links(rg: &str) -> HashMap<String, EgLink> {
+pub fn build_eg_links(sub: &str, rg: &str) -> HashMap<String, EgLink> {
     let mut map = HashMap::new();
 
     // Custom topics
-    if let Ok(topics) = list_eventgrid_topics(rg) {
+    if let Ok(topics) = list_eventgrid_topics(sub, rg) {
         for t in &topics {
             if let Ok(subs) = list_eventgrid_subscriptions(&t.id) {
                 for s in &subs {
@@ -2681,9 +2730,9 @@ pub fn build_eg_links(rg: &str) -> HashMap<String, EgLink> {
     }
 
     // System topics
-    if let Ok(sys_topics) = list_eventgrid_system_topics(rg) {
+    if let Ok(sys_topics) = list_eventgrid_system_topics(sub, rg) {
         for st in &sys_topics {
-            if let Ok(subs) = list_eventgrid_system_topic_subscriptions(rg, &st.name) {
+            if let Ok(subs) = list_eventgrid_system_topic_subscriptions(sub, rg, &st.name) {
                 for s in &subs {
                     if !s.destination_queue.is_empty() {
                         map.insert(
@@ -2956,29 +3005,33 @@ pub fn assign_role_arm(principal_id: &str, role: &str, scope: &str) -> Result<()
 /// Reader) and `00000000-0000-0000-0000-000000000002` (Data Contributor).
 /// `data_scope` is a Cosmos resource path, e.g. `/` for the whole account.
 pub fn assign_cosmos_data_role(
+    sub: &str,
     rg: &str,
     cosmos_account: &str,
     principal_id: &str,
     role_definition_id: &str,
     data_scope: &str,
 ) -> Result<(), String> {
-    let output = az_command(&[
-        "cosmosdb",
-        "sql",
-        "role",
-        "assignment",
-        "create",
-        "--resource-group",
-        rg,
-        "--account-name",
-        cosmos_account,
-        "--principal-id",
-        principal_id,
-        "--role-definition-id",
-        role_definition_id,
-        "--scope",
-        data_scope,
-    ])
+    let output = az_command_in(
+        sub,
+        &[
+            "cosmosdb",
+            "sql",
+            "role",
+            "assignment",
+            "create",
+            "--resource-group",
+            rg,
+            "--account-name",
+            cosmos_account,
+            "--principal-id",
+            principal_id,
+            "--role-definition-id",
+            role_definition_id,
+            "--scope",
+            data_scope,
+        ],
+    )
     .output()
     .map_err(|e| format!("az cosmosdb sql role assignment create: {e}"))?;
     if !output.status.success() {
@@ -3104,20 +3157,23 @@ pub fn delete_variable_group_variable(
 }
 
 /// List functions inside a Function App.
-pub fn list_functions(rg: &str, app: &str) -> Result<Vec<FunctionDetail>, String> {
-    let output = az_command(&[
-        "functionapp",
-        "function",
-        "list",
-        "--resource-group",
-        rg,
-        "--name",
-        app,
-        "--query",
-        "[].{name:name,language:language,isDisabled:isDisabled}",
-        "-o",
-        "json",
-    ])
+pub fn list_functions(sub: &str, rg: &str, app: &str) -> Result<Vec<FunctionDetail>, String> {
+    let output = az_command_in(
+        sub,
+        &[
+            "functionapp",
+            "function",
+            "list",
+            "--resource-group",
+            rg,
+            "--name",
+            app,
+            "--query",
+            "[].{name:name,language:language,isDisabled:isDisabled}",
+            "-o",
+            "json",
+        ],
+    )
     .output()
     .map_err(|e| format!("az functionapp function list: {e}"))?;
     if !output.status.success() {
@@ -3141,19 +3197,22 @@ pub fn list_functions(rg: &str, app: &str) -> Result<Vec<FunctionDetail>, String
 }
 
 /// Discover Application Insights resource names in a resource group.
-pub fn find_app_insights(rg: &str) -> Result<Vec<String>, String> {
-    let output = az_command(&[
-        "monitor",
-        "app-insights",
-        "component",
-        "show",
-        "--resource-group",
-        rg,
-        "--query",
-        "[].name",
-        "-o",
-        "json",
-    ])
+pub fn find_app_insights(sub: &str, rg: &str) -> Result<Vec<String>, String> {
+    let output = az_command_in(
+        sub,
+        &[
+            "monitor",
+            "app-insights",
+            "component",
+            "show",
+            "--resource-group",
+            rg,
+            "--query",
+            "[].name",
+            "-o",
+            "json",
+        ],
+    )
     .output()
     .map_err(|e| format!("az monitor app-insights: {e}"))?;
     if !output.status.success() {
@@ -3174,6 +3233,7 @@ pub struct FunctionError {
 
 /// Query failed invocation details for a specific function from Application Insights.
 pub fn query_function_errors(
+    sub: &str,
     rg: &str,
     app_insights: &str,
     function_app: &str,
@@ -3190,19 +3250,22 @@ pub fn query_function_errors(
          | order by timestamp desc \
          | take 50"
     );
-    let output = az_command(&[
-        "monitor",
-        "app-insights",
-        "query",
-        "--app",
-        app_insights,
-        "--resource-group",
-        rg,
-        "--analytics-query",
-        &query,
-        "-o",
-        "json",
-    ])
+    let output = az_command_in(
+        sub,
+        &[
+            "monitor",
+            "app-insights",
+            "query",
+            "--app",
+            app_insights,
+            "--resource-group",
+            rg,
+            "--analytics-query",
+            &query,
+            "-o",
+            "json",
+        ],
+    )
     .output()
     .map_err(|e| format!("az app-insights query: {e}"))?;
     if !output.status.success() {
@@ -3229,6 +3292,7 @@ pub fn query_function_errors(
 
 /// Query function invocation metrics from Application Insights.
 pub fn query_function_metrics(
+    sub: &str,
     rg: &str,
     app_insights: &str,
     function_app: &str,
@@ -3239,19 +3303,22 @@ pub fn query_function_metrics(
          | summarize success=countif(success==true), errors=countif(success==false), lastRun=max(timestamp) \
          by operation_Name | order by operation_Name asc"
     );
-    let output = az_command(&[
-        "monitor",
-        "app-insights",
-        "query",
-        "--app",
-        app_insights,
-        "--resource-group",
-        rg,
-        "--analytics-query",
-        &query,
-        "-o",
-        "json",
-    ])
+    let output = az_command_in(
+        sub,
+        &[
+            "monitor",
+            "app-insights",
+            "query",
+            "--app",
+            app_insights,
+            "--resource-group",
+            rg,
+            "--analytics-query",
+            &query,
+            "-o",
+            "json",
+        ],
+    )
     .output()
     .map_err(|e| format!("az app-insights query: {e}"))?;
     if !output.status.success() {
@@ -3279,23 +3346,27 @@ pub fn query_function_metrics(
 /// Run a KQL query against an Application Insights component and return the
 /// first table's rows.
 fn app_insights_rows(
+    sub: &str,
     rg: &str,
     app_insights: &str,
     query: &str,
 ) -> Result<Vec<serde_json::Value>, String> {
-    let output = az_command(&[
-        "monitor",
-        "app-insights",
-        "query",
-        "--app",
-        app_insights,
-        "--resource-group",
-        rg,
-        "--analytics-query",
-        query,
-        "-o",
-        "json",
-    ])
+    let output = az_command_in(
+        sub,
+        &[
+            "monitor",
+            "app-insights",
+            "query",
+            "--app",
+            app_insights,
+            "--resource-group",
+            rg,
+            "--analytics-query",
+            query,
+            "-o",
+            "json",
+        ],
+    )
     .output()
     .map_err(|e| format!("az app-insights query: {e}"))?;
     if !output.status.success() {
@@ -3326,6 +3397,7 @@ pub struct FunctionInvocation {
 
 /// Most recent invocations of one function, successful or not, newest first.
 pub fn query_function_invocations(
+    sub: &str,
     rg: &str,
     app_insights: &str,
     function_app: &str,
@@ -3343,7 +3415,7 @@ pub fn query_function_invocations(
         app = kql_str(function_app),
         func = kql_str(function_name),
     );
-    let rows = app_insights_rows(rg, app_insights, &query)?;
+    let rows = app_insights_rows(sub, rg, app_insights, &query)?;
     Ok(rows
         .iter()
         .filter_map(|r| {
@@ -3378,6 +3450,7 @@ pub struct InvocationLogLine {
 /// The log lines (traces and exceptions) one invocation wrote, oldest first.
 /// `days` bounds the scan to the same window the invocation was listed from.
 pub fn query_invocation_logs(
+    sub: &str,
     rg: &str,
     app_insights: &str,
     operation_id: &str,
@@ -3394,7 +3467,7 @@ pub fn query_invocation_logs(
          | take 500",
         op = kql_str(operation_id),
     );
-    let rows = app_insights_rows(rg, app_insights, &query)?;
+    let rows = app_insights_rows(sub, rg, app_insights, &query)?;
     Ok(rows
         .iter()
         .filter_map(|r| {
@@ -3449,6 +3522,7 @@ pub fn failure_bucket_hours(days: u32) -> u32 {
 /// Failed invocations of one function over `days`, grouped by cause, most
 /// frequent first.
 pub fn query_failure_reasons(
+    sub: &str,
     rg: &str,
     app_insights: &str,
     function_app: &str,
@@ -3457,7 +3531,7 @@ pub fn query_failure_reasons(
 ) -> Result<Vec<FailureReason>, String> {
     let step = failure_bucket_hours(days);
     let query = failure_reasons_query(function_app, function_name, days, step);
-    let rows = app_insights_rows(rg, app_insights, &query)?;
+    let rows = app_insights_rows(sub, rg, app_insights, &query)?;
     let now = chrono::Utc::now();
     Ok(rows
         .iter()
@@ -3582,6 +3656,30 @@ mod tests {
         chrono::DateTime::parse_from_rfc3339(s)
             .unwrap()
             .with_timezone(&chrono::Utc)
+    }
+
+    fn args_of(cmd: &AzCommand) -> Vec<String> {
+        cmd.inner
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn az_command_in_names_the_profile_subscription() {
+        let args = args_of(&az_command_in(
+            "sub-1",
+            &["servicebus", "queue", "show", "-g", "rg"],
+        ));
+        assert_eq!(args[args.len() - 2..], ["--subscription", "sub-1"]);
+    }
+
+    #[test]
+    fn az_command_in_keeps_an_explicit_subscription_and_skips_an_empty_one() {
+        let explicit = args_of(&az_command_in("sub-1", &["x", "--subscription", "other"]));
+        assert_eq!(explicit, ["x", "--subscription", "other"]);
+        let empty = args_of(&az_command_in("", &["x", "-g", "rg"]));
+        assert_eq!(empty, ["x", "-g", "rg"]);
     }
 
     #[test]

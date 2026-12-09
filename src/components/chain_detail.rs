@@ -304,6 +304,7 @@ pub fn ChainDetailView(props: ChainDetailProps) -> Element {
                     return;
                 };
                 let rg = a.resource_group.clone();
+                let sub = a.subscription.clone();
                 let ns = if !a.sb_namespace.is_empty() {
                     a.sb_namespace.clone()
                 } else {
@@ -329,10 +330,11 @@ pub fn ChainDetailView(props: ChainDetailProps) -> Element {
                     Ok(c)
                 } else {
                     let rg2 = rg.clone();
+                    let sub2 = sub.clone();
                     let ns2 = ns.clone();
                     let q2 = pending.queue.clone();
                     tokio::task::spawn_blocking(move || {
-                        azure::sb_get_connection_string_for(&rg2, &ns2, Some(&q2))
+                        azure::sb_get_connection_string_for(&sub2, &rg2, &ns2, Some(&q2))
                     })
                     .await
                     .unwrap_or_else(|e| Err(format!("{e}")))
@@ -504,11 +506,12 @@ pub fn ChainDetailView(props: ChainDetailProps) -> Element {
                             discovered_ns_sig.read().clone().unwrap_or_default()
                         };
                         let rg = az.resource_group.clone();
+                        let sub = az.subscription.clone();
                         let result = if ns.is_empty() {
                             Ok(Err("Service Bus namespace not configured for this profile and not discovered yet".to_string()))
                         } else {
                             tokio::task::spawn_blocking(move || {
-                                azure::check_queue(&ns, &rg, &q_name)
+                                azure::check_queue(&sub, &ns, &rg, &q_name)
                             })
                             .await
                         };
@@ -874,11 +877,12 @@ pub fn ChainDetailView(props: ChainDetailProps) -> Element {
                                         discovered_ns_sig.read().clone().unwrap_or_default()
                                     };
                                     let rg = az.resource_group.clone();
+                                    let sub = az.subscription.clone();
                                     let result = if ns.is_empty() {
                                         Ok(Err("Service Bus namespace not configured for this profile and not discovered yet".to_string()))
                                     } else {
                                         tokio::task::spawn_blocking(move || {
-                                            azure::check_queue(&ns, &rg, &q_name)
+                                            azure::check_queue(&sub, &ns, &rg, &q_name)
                                         }).await
                                     };
                                     match result {
@@ -1050,11 +1054,12 @@ pub fn ChainDetailView(props: ChainDetailProps) -> Element {
                                                 discovered_ns_sig.read().clone().unwrap_or_default()
                                             };
                                             let rg = az.resource_group.clone();
+                                            let sub = az.subscription.clone();
                                             let result = if ns.is_empty() {
                                                 Ok(Err("Service Bus namespace not configured for this profile and not discovered yet".to_string()))
                                             } else {
                                                 tokio::task::spawn_blocking(move || {
-                                                    azure::check_queue(&ns, &rg, &q_name)
+                                                    azure::check_queue(&sub, &ns, &rg, &q_name)
                                                 }).await
                                             };
                                             match result {
@@ -1713,6 +1718,7 @@ pub fn ChainDetailView(props: ChainDetailProps) -> Element {
                                         spawn(async move {
                                             if let Some(ref a) = az_ref {
                                                 let rg = a.resource_group.clone();
+                                                let sub = a.subscription.clone();
                                                 // Resolve namespace from config or discover.
                                                 let ns = if !a.sb_namespace.is_empty() { a.sb_namespace.clone() } else {
                                                     let sub2 = a.subscription.clone();
@@ -1729,9 +1735,10 @@ pub fn ChainDetailView(props: ChainDetailProps) -> Element {
                                                 }
                                                 let conn = if let Some(c) = cached_conn { Ok(c) } else {
                                                     let rg2 = rg.clone();
+                                                    let sub2 = sub.clone();
                                                     let ns2 = ns.clone();
                                                     let q2 = q_name.clone();
-                                                    tokio::task::spawn_blocking(move || azure::sb_get_connection_string_for(&rg2, &ns2, Some(&q2)))
+                                                    tokio::task::spawn_blocking(move || azure::sb_get_connection_string_for(&sub2, &rg2, &ns2, Some(&q2)))
                                                         .await.unwrap_or_else(|e| Err(format!("{e}")))
                                                 };
                                                 match conn {
@@ -1997,10 +2004,11 @@ pub fn ChainDetailView(props: ChainDetailProps) -> Element {
                                                             Ok(c)
                                                         } else {
                                                             let rg2 = rg.clone();
+                                                            let sub2 = sub.clone();
                                                             let ns2 = ns_name.clone();
                                                             let q2 = q.clone();
                                                             tokio::task::spawn_blocking(move || {
-                                                                azure::sb_get_connection_string_for(&rg2, &ns2, Some(&q2))
+                                                                azure::sb_get_connection_string_for(&sub2, &rg2, &ns2, Some(&q2))
                                                             }).await.unwrap_or_else(|e| Err(format!("{e}")))
                                                         };
 

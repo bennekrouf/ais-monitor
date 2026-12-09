@@ -498,11 +498,14 @@ pub fn MainScreen(props: MainScreenProps) -> Element {
     // ── Fetch Event Grid links (queue → topic mapping) ────────────────────
     use_effect({
         let rg = az.resource_group.clone();
+        let sub = az.subscription.clone();
         let mut eg_links = eg_links;
         move || {
             let rg = rg.clone();
+            let sub = sub.clone();
             spawn(async move {
-                let result = tokio::task::spawn_blocking(move || azure::build_eg_links(&rg)).await;
+                let result =
+                    tokio::task::spawn_blocking(move || azure::build_eg_links(&sub, &rg)).await;
                 if let Ok(links) = result {
                     eg_links.set(links);
                 }
