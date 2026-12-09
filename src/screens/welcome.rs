@@ -50,6 +50,9 @@ pub fn Welcome(props: WelcomeProps) -> Element {
     let mut devops_org_input = use_signal(String::new);
     let mut devops_project_input = use_signal(String::new);
     let mut replication_lakehouse_input = use_signal(String::new);
+    let mut replication_table_input = use_signal(String::new);
+    let mut replication_stale_input = use_signal(String::new);
+    let mut hide_replication_input = use_signal(|| false);
     let mut error_msg = use_signal(|| Option::<String>::None);
     let mut show_form = use_signal(|| false);
     let mut editing_profile = use_signal(|| Option::<usize>::None);
@@ -383,6 +386,12 @@ pub fn Welcome(props: WelcomeProps) -> Element {
                                                                 devops_org_input.set(p.devops_org.clone());
                                                                 devops_project_input.set(p.devops_project.clone());
                                                                 replication_lakehouse_input.set(p.replication_lakehouse.clone());
+                                                                replication_table_input.set(p.replication_table.clone());
+                                                                replication_stale_input.set(match p.replication_stale_minutes {
+                                                                    0 => String::new(),
+                                                                    m => m.to_string(),
+                                                                });
+                                                                hide_replication_input.set(p.hide_replication);
                                                                 editing_profile.set(Some(idx));
                                                                 show_form.set(true);
                                                             },
@@ -724,12 +733,43 @@ pub fn Welcome(props: WelcomeProps) -> Element {
                                 }
                             }
                             div { class: "az-field",
-                                label { "Sage X3 replication monitor (optional — leave empty: the Replication tab finds it in Fabric)" }
-                                input {
-                                    r#type: "text",
-                                    placeholder: "https://app.fabric.microsoft.com/groups/<workspace>/lakehouses/<lakehouse>",
-                                    value: "{replication_lakehouse_input.read()}",
-                                    oninput: move |e| replication_lakehouse_input.set(e.value().clone()),
+                                label {
+                                    input {
+                                        r#type: "checkbox",
+                                        checked: !*hide_replication_input.read(),
+                                        onchange: move |e| hide_replication_input.set(!e.checked()),
+                                    }
+                                    " Show the Replication tab (SQL Server replication health, from a Fabric monitor)"
+                                }
+                            }
+                            if !*hide_replication_input.read() {
+                                div { class: "az-field",
+                                    label { "Replication monitor Lakehouse (optional — leave empty: the Replication tab finds it in Fabric)" }
+                                    input {
+                                        r#type: "text",
+                                        placeholder: "https://app.fabric.microsoft.com/groups/<workspace>/lakehouses/<lakehouse>",
+                                        value: "{replication_lakehouse_input.read()}",
+                                        oninput: move |e| replication_lakehouse_input.set(e.value().clone()),
+                                    }
+                                }
+                                div { class: "az-field",
+                                    label { "Replication monitor table (optional)" }
+                                    input {
+                                        r#type: "text",
+                                        placeholder: "health_replication_db",
+                                        value: "{replication_table_input.read()}",
+                                        oninput: move |e| replication_table_input.set(e.value().clone()),
+                                    }
+                                }
+                                div { class: "az-field",
+                                    label { "Call the monitor silent after (minutes, optional)" }
+                                    input {
+                                        r#type: "number",
+                                        min: "1",
+                                        placeholder: "15",
+                                        value: "{replication_stale_input.read()}",
+                                        oninput: move |e| replication_stale_input.set(e.value().clone()),
+                                    }
                                 }
                             }
 
@@ -765,6 +805,9 @@ pub fn Welcome(props: WelcomeProps) -> Element {
                                                 devops_org: devops_org_input.read().trim().to_string(),
                                                 devops_project: devops_project_input.read().trim().to_string(),
                                                 replication_lakehouse: replication_lakehouse_input.read().trim().to_string(),
+                                                replication_table: replication_table_input.read().trim().to_string(),
+                                                replication_stale_minutes: replication_stale_input.read().trim().parse().unwrap_or(0),
+                                                hide_replication: *hide_replication_input.read(),
                                             };
                                             profiles.set(upsert_profile(&config));
                                             show_form.set(false);
@@ -896,12 +939,43 @@ pub fn Welcome(props: WelcomeProps) -> Element {
                                 }
                             }
                             div { class: "az-field",
-                                label { "Sage X3 replication monitor (optional — leave empty: the Replication tab finds it in Fabric)" }
-                                input {
-                                    r#type: "text",
-                                    placeholder: "https://app.fabric.microsoft.com/groups/<workspace>/lakehouses/<lakehouse>",
-                                    value: "{replication_lakehouse_input.read()}",
-                                    oninput: move |e| replication_lakehouse_input.set(e.value().clone()),
+                                label {
+                                    input {
+                                        r#type: "checkbox",
+                                        checked: !*hide_replication_input.read(),
+                                        onchange: move |e| hide_replication_input.set(!e.checked()),
+                                    }
+                                    " Show the Replication tab (SQL Server replication health, from a Fabric monitor)"
+                                }
+                            }
+                            if !*hide_replication_input.read() {
+                                div { class: "az-field",
+                                    label { "Replication monitor Lakehouse (optional — leave empty: the Replication tab finds it in Fabric)" }
+                                    input {
+                                        r#type: "text",
+                                        placeholder: "https://app.fabric.microsoft.com/groups/<workspace>/lakehouses/<lakehouse>",
+                                        value: "{replication_lakehouse_input.read()}",
+                                        oninput: move |e| replication_lakehouse_input.set(e.value().clone()),
+                                    }
+                                }
+                                div { class: "az-field",
+                                    label { "Replication monitor table (optional)" }
+                                    input {
+                                        r#type: "text",
+                                        placeholder: "health_replication_db",
+                                        value: "{replication_table_input.read()}",
+                                        oninput: move |e| replication_table_input.set(e.value().clone()),
+                                    }
+                                }
+                                div { class: "az-field",
+                                    label { "Call the monitor silent after (minutes, optional)" }
+                                    input {
+                                        r#type: "number",
+                                        min: "1",
+                                        placeholder: "15",
+                                        value: "{replication_stale_input.read()}",
+                                        oninput: move |e| replication_stale_input.set(e.value().clone()),
+                                    }
                                 }
                             }
                             {
@@ -929,6 +1003,9 @@ pub fn Welcome(props: WelcomeProps) -> Element {
                                                             devops_org: devops_org_input.read().trim().to_string(),
                                                             devops_project: devops_project_input.read().trim().to_string(),
                                                             replication_lakehouse: replication_lakehouse_input.read().trim().to_string(),
+                                                            replication_table: replication_table_input.read().trim().to_string(),
+                                                            replication_stale_minutes: replication_stale_input.read().trim().parse().unwrap_or(0),
+                                                            hide_replication: *hide_replication_input.read(),
                                                         };
                                                         // Address the profile being edited by identity, not by
                                                         // its index in this window's stale copy of the list.
@@ -980,6 +1057,9 @@ pub fn Welcome(props: WelcomeProps) -> Element {
                                                 devops_org: devops_org_input.read().trim().to_string(),
                                                 devops_project: devops_project_input.read().trim().to_string(),
                                                 replication_lakehouse: replication_lakehouse_input.read().trim().to_string(),
+                                                replication_table: replication_table_input.read().trim().to_string(),
+                                                replication_stale_minutes: replication_stale_input.read().trim().parse().unwrap_or(0),
+                                                hide_replication: *hide_replication_input.read(),
                                             };
 
                                             if !is_logged_in {

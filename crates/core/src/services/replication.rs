@@ -1,5 +1,8 @@
-//! Sage X3 replication health, as the replication monitor records it in a
-//! Fabric Lakehouse (table `health_replication_db`).
+//! SQL Server transactional replication health, as a replication monitor
+//! records it in a Fabric Lakehouse (by default the table
+//! `health_replication_db`). The row format is documented in
+//! `docs/replication-contract.md`, so any monitor that writes it is read here,
+//! whatever database it replicates.
 //!
 //! The table is read straight from its OneLake files, never through the
 //! Lakehouse's SQL endpoint: some customers allow file access to their data
@@ -12,13 +15,26 @@ use crate::services::azure;
 use serde_json::Value;
 
 const ONELAKE: &str = "https://onelake.dfs.fabric.microsoft.com";
-const TABLE: &str = "health_replication_db";
+/// The table read when the profile names none.
+pub const DEFAULT_TABLE: &str = "health_replication_db";
 const DFS_VERSION: &str = "2023-11-03";
 /// Commits looked at, newest first, before giving up on finding one that
 /// added a file. Maintenance commits (optimize, vacuum) add none.
 const COMMITS_TO_SCAN: usize = 10;
 /// Deliveries from the distribution history worth showing.
 const RECENT_DELIVERIES: usize = 5;
+
+/// The table a profile's setting names, or [`DEFAULT_TABLE`] when it is empty.
+/// A Lakehouse table name is letters, digits and underscores; anything else
+/// is not one, and is ignored rather than put into a OneLake path.
+pub fn table_name(setting: &str) -> &str {
+    let s = setting.trim();
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        s
+    } else {
+        DEFAULT_TABLE
+    }
+}
 
 /// Where the monitor writes: a Fabric workspace and a Lakehouse in it.
 #[derive(Clone, Debug, PartialEq)]
@@ -268,10 +284,10 @@ impl MonitorCandidate {
 
 const FABRIC_API: &str = "https://api.fabric.microsoft.com/v1";
 
-/// Every Lakehouse the signed-in account can see that holds
-/// `health_replication_db`, so nobody has to go and copy ids out of the
-/// Fabric portal. Workspaces whose Lakehouses can't be listed are skipped.
-pub async fn discover_monitors() -> Result<Vec<MonitorCandidate>, String> {
+/// Every Lakehouse the signed-in account can see that holds `table`, so
+/// nobody has to go and copy ids out of the Fabric portal. Workspaces whose
+/// Lakehouses can't be listed are skipped.
+pub async fn discover_monitors(table: &str) -> Result<Vec<MonitorCandidate>, String> {
     let fabric_token =
         tokio::task::spawn_blocking(|| access_token("https://api.fabric.microsoft.com"))
             .await
@@ -285,8 +301,12 @@ pub async fn discover_monitors() -> Result<Vec<MonitorCandidate>, String> {
         fabric_list(&client, &fabric_token, &format!("{FABRIC_API}/workspaces")).await?;
     let mut lookups = tokio::task::JoinSet::new();
     for ws in workspaces {
-        let (client, fabric_token, storage) =
-            (client.clone(), fabric_token.clone(), storage.clone());
+        let (client, fabric_token, storage, table) = (
+            client.clone(),
+            fabric_token.clone(),
+            storage.clone(),
+            table.to_string(),
+        );
         lookups.spawn(async move {
             let ws_id = text(&ws["id"]);
             let ws_name = text(&ws["displayName"]);
@@ -297,7 +317,7 @@ pub async fn discover_monitors() -> Result<Vec<MonitorCandidate>, String> {
             let mut found = Vec::new();
             for lh in lakehouses {
                 let lh_id = text(&lh["id"]);
-                if has_monitor_table(&client, &storage, &ws_id, &lh_id).await {
+                if has_monitor_table(&client, &storage, &ws_id, &lh_id, &table).await {
                     found.push(MonitorCandidate {
                         workspace_id: ws_id.clone(),
                         workspace_name: ws_name.clone(),
@@ -355,8 +375,9 @@ async fn has_monitor_table(
     token: &str,
     workspace: &str,
     lakehouse: &str,
+    table: &str,
 ) -> bool {
-    let dir = format!("{lakehouse}/Tables/{TABLE}/_delta_log");
+    let dir = format!("{lakehouse}/Tables/{table}/_delta_log");
     client
         .get(format!("{ONELAKE}/{workspace}"))
         .bearer_auth(token)
@@ -372,8 +393,8 @@ async fn has_monitor_table(
         .is_ok_and(|r| r.status().is_success())
 }
 
-/// The environment a name points at, from its words: `rg-ipaas-prd-chn-01`
-/// → prd, `Resource Monitoring - STG` → stg. `None` when it names none.
+/// The environment a name points at, from its words: `rg-app-prd-01`
+/// → prd, `Monitoring - STG` → stg. `None` when it names none.
 pub fn environment_of(name: &str) -> Option<&'static str> {
     name.to_ascii_lowercase()
         .split(|c: char| !c.is_ascii_alphanumeric())
@@ -388,7 +409,7 @@ pub fn environment_of(name: &str) -> Option<&'static str> {
 
 /// The candidate that matches the profile's environment, if one does. A
 /// workspace naming no environment counts as production, the usual naming
-/// (`Resource Monitoring` next to `Resource Monitoring - DEV`).
+/// (`Monitoring` next to `Monitoring - DEV`).
 pub fn suggest_monitor(candidates: &[MonitorCandidate], profile_rg: &str) -> Option<usize> {
     let wanted = environment_of(profile_rg)?;
     let env = |c: &MonitorCandidate| {
@@ -404,18 +425,18 @@ pub fn suggest_monitor(candidates: &[MonitorCandidate], profile_rg: &str) -> Opt
         })
 }
 
-/// The latest check recorded in the Lakehouse.
-pub async fn fetch_latest(lh: &LakehouseRef) -> Result<ReplicationHealth, String> {
+/// The latest check recorded in the Lakehouse's `table`.
+pub async fn fetch_latest(lh: &LakehouseRef, table: &str) -> Result<ReplicationHealth, String> {
     let token = tokio::task::spawn_blocking(storage_token)
         .await
         .map_err(|e| e.to_string())??;
     let client = reqwest::Client::new();
-    let log_dir = format!("{}/Tables/{TABLE}/_delta_log", lh.lakehouse);
+    let log_dir = format!("{}/Tables/{table}/_delta_log", lh.lakehouse);
 
-    let mut commits = list_commits(&client, &token, &lh.workspace, &log_dir).await?;
+    let mut commits = list_commits(&client, &token, &lh.workspace, &log_dir, table).await?;
     if commits.is_empty() {
         return Err(format!(
-            "No Delta commits found for {TABLE} in this Lakehouse. Is the replication \
+            "No Delta commits found for {table} in this Lakehouse. Is the replication \
              monitor writing to it?"
         ));
     }
@@ -424,7 +445,7 @@ pub async fn fetch_latest(lh: &LakehouseRef) -> Result<ReplicationHealth, String
     let mut data_file = None;
     for commit in commits.iter().take(COMMITS_TO_SCAN) {
         let url = format!("{ONELAKE}/{}/{log_dir}/{commit}", lh.workspace);
-        let body = get(&client, &token, &url).await?;
+        let body = get(&client, &token, &url, table).await?;
         if let Some(path) = added_file(&String::from_utf8_lossy(&body)) {
             data_file = Some(path);
             break;
@@ -432,16 +453,16 @@ pub async fn fetch_latest(lh: &LakehouseRef) -> Result<ReplicationHealth, String
     }
     let Some(path) = data_file else {
         return Err(format!(
-            "None of the last {COMMITS_TO_SCAN} commits of {TABLE} added a file."
+            "None of the last {COMMITS_TO_SCAN} commits of {table} added a file."
         ));
     };
 
     let url = format!(
-        "{ONELAKE}/{}/{}/Tables/{TABLE}/{path}",
+        "{ONELAKE}/{}/{}/Tables/{table}/{path}",
         lh.workspace, lh.lakehouse
     );
-    let bytes = get(&client, &token, &url).await?;
-    let row = first_row_json(bytes)?;
+    let bytes = get(&client, &token, &url, table).await?;
+    let row = first_row_json(bytes, table)?;
     Ok(parse_health(&row))
 }
 
@@ -474,6 +495,7 @@ async fn list_commits(
     token: &str,
     workspace: &str,
     log_dir: &str,
+    table: &str,
 ) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
     let mut continuation: Option<String> = None;
@@ -500,7 +522,7 @@ async fn list_commits(
             .map(String::from);
         let body = resp.text().await.map_err(|e| format!("OneLake: {e}"))?;
         if !status.is_success() {
-            return Err(onelake_error(status, &body));
+            return Err(onelake_error(status, &body, table));
         }
         names.extend(commit_names(&body));
         match next {
@@ -540,7 +562,12 @@ fn added_file(commit: &str) -> Option<String> {
         .find_map(|v| v["add"]["path"].as_str().map(String::from))
 }
 
-async fn get(client: &reqwest::Client, token: &str, url: &str) -> Result<bytes::Bytes, String> {
+async fn get(
+    client: &reqwest::Client,
+    token: &str,
+    url: &str,
+    table: &str,
+) -> Result<bytes::Bytes, String> {
     let resp = client
         .get(url)
         .bearer_auth(token)
@@ -551,17 +578,17 @@ async fn get(client: &reqwest::Client, token: &str, url: &str) -> Result<bytes::
     let status = resp.status();
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        return Err(onelake_error(status, &body));
+        return Err(onelake_error(status, &body, table));
     }
     resp.bytes().await.map_err(|e| format!("OneLake: {e}"))
 }
 
-fn onelake_error(status: reqwest::StatusCode, body: &str) -> String {
+fn onelake_error(status: reqwest::StatusCode, body: &str, table: &str) -> String {
     match status.as_u16() {
         401 | 403 => "OneLake refused access. You need at least the Viewer role on this \
                      Fabric workspace."
             .to_string(),
-        404 => format!("Not found on OneLake: check the Lakehouse in the profile ({TABLE})."),
+        404 => format!("Not found on OneLake: check the Lakehouse in the profile ({table})."),
         _ => format!(
             "OneLake {status}: {}",
             body.chars().take(300).collect::<String>()
@@ -569,7 +596,7 @@ fn onelake_error(status: reqwest::StatusCode, body: &str) -> String {
     }
 }
 
-fn first_row_json(bytes: bytes::Bytes) -> Result<Value, String> {
+fn first_row_json(bytes: bytes::Bytes, table: &str) -> Result<Value, String> {
     use parquet::file::reader::{FileReader, SerializedFileReader};
     let reader = SerializedFileReader::new(bytes).map_err(|e| format!("parquet: {e}"))?;
     let mut rows = reader
@@ -577,7 +604,7 @@ fn first_row_json(bytes: bytes::Bytes) -> Result<Value, String> {
         .map_err(|e| format!("parquet: {e}"))?;
     match rows.next() {
         Some(row) => Ok(row.map_err(|e| format!("parquet: {e}"))?.to_json_value()),
-        None => Err(format!("The latest {TABLE} file holds no row.")),
+        None => Err(format!("The latest {table} file holds no row.")),
     }
 }
 
@@ -586,8 +613,17 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    const WS: &str = "c9793b84-8120-41cc-ad4e-3aac19f196a9";
-    const LH: &str = "7a3d30ab-b243-4bce-a267-084ca8f822bd";
+    const WS: &str = "11111111-2222-4333-8444-555555555555";
+    const LH: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+
+    #[test]
+    fn table_name_defaults_and_refuses_paths() {
+        assert_eq!(table_name(""), DEFAULT_TABLE);
+        assert_eq!(table_name("  "), DEFAULT_TABLE);
+        assert_eq!(table_name(" repl_health_2 "), "repl_health_2");
+        assert_eq!(table_name("../other"), DEFAULT_TABLE);
+        assert_eq!(table_name("a/b"), DEFAULT_TABLE);
+    }
 
     #[test]
     fn lakehouse_ref_from_portal_url_and_pair() {
@@ -644,15 +680,15 @@ mod tests {
             "has_failures": false,
             "operations": {
                 "subscription_status": {"data": [{
-                    "publication": "SageX3-ORYXPRD-Publication",
-                    "subscriber_db": "oryxprd-sagex3-replica",
+                    "publication": "ERP-PRD-Publication",
+                    "subscriber_db": "erp-prd-replica",
                     "status_text": "In progress",
                     "latency": 45, "latencythreshold": 30,
                     "last_distsync": "2026-11-10 21:00:58.073000 +00:00"
                 }]},
                 "publication_status": {"data": [{
-                    "publication": "SageX3-ORYXPRD-Publication",
-                    "publisher_db": "x3prd", "status_text": "In progress",
+                    "publication": "ERP-PRD-Publication",
+                    "publisher_db": "erpprd", "status_text": "In progress",
                     "last_distsync": "2026-11-10 21:00:58.073000 +00:00", "warning": 0
                 }]},
                 "article_comparison": {"data": [
@@ -670,7 +706,7 @@ mod tests {
         assert_eq!(h.overall_status, "Success");
         assert_eq!(h.subscriptions.len(), 1);
         assert!(h.subscriptions[0].over_threshold());
-        assert_eq!(h.publications[0].publisher_db, "x3prd");
+        assert_eq!(h.publications[0].publisher_db, "erpprd");
         assert_eq!(
             h.articles_behind,
             [ArticleDiff {
@@ -692,7 +728,7 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn live_discovery() {
-        let found = discover_monitors().await.expect("discover");
+        let found = discover_monitors(DEFAULT_TABLE).await.expect("discover");
         for c in &found {
             println!(
                 "{} / {} -> {}",
@@ -703,7 +739,7 @@ mod tests {
         }
         println!(
             "suggested for prd: {:?}",
-            suggest_monitor(&found, "rg-ipaas-prd-chn-01")
+            suggest_monitor(&found, "rg-app-prd-01")
         );
     }
 
@@ -713,7 +749,7 @@ mod tests {
         let setting =
             std::env::var("AIS_REPLICATION_LAKEHOUSE").expect("set AIS_REPLICATION_LAKEHOUSE");
         let lh = parse_lakehouse_ref(&setting).expect("workspace/lakehouse ids");
-        let h = fetch_latest(&lh).await.expect("fetch");
+        let h = fetch_latest(&lh, DEFAULT_TABLE).await.expect("fetch");
         println!("{h:#?}");
         assert!(!h.checked_at.is_empty());
     }
@@ -723,15 +759,15 @@ mod tests {
             workspace_id: WS.into(),
             workspace_name: ws.into(),
             lakehouse_id: LH.into(),
-            lakehouse_name: "sagex3_replication_monitoring_logs".into(),
+            lakehouse_name: "replication_monitoring".into(),
         }
     }
 
     #[test]
     fn environment_comes_from_name_words() {
-        assert_eq!(environment_of("rg-ipaas-prd-chn-01"), Some("prd"));
-        assert_eq!(environment_of("Resource Monitoring - STG"), Some("stg"));
-        assert_eq!(environment_of("Resource Monitoring"), None);
+        assert_eq!(environment_of("rg-app-prd-01"), Some("prd"));
+        assert_eq!(environment_of("Monitoring - STG"), Some("stg"));
+        assert_eq!(environment_of("Monitoring"), None);
         // "dev" inside a word is not an environment.
         assert_eq!(environment_of("rg-devops-tools"), None);
     }
@@ -739,13 +775,13 @@ mod tests {
     #[test]
     fn suggestion_follows_the_profile_environment() {
         let c = [
-            candidate("Resource Monitoring"),
-            candidate("Resource Monitoring - DEV"),
-            candidate("Resource Monitoring - STG"),
+            candidate("Monitoring"),
+            candidate("Monitoring - DEV"),
+            candidate("Monitoring - STG"),
         ];
-        assert_eq!(suggest_monitor(&c, "rg-ipaas-prd-chn-01"), Some(0));
-        assert_eq!(suggest_monitor(&c, "rg-ipaas-stg-chn-01"), Some(2));
-        assert_eq!(suggest_monitor(&c, "rg-ipaas-dev-chn-01"), Some(1));
+        assert_eq!(suggest_monitor(&c, "rg-app-prd-01"), Some(0));
+        assert_eq!(suggest_monitor(&c, "rg-app-stg-01"), Some(2));
+        assert_eq!(suggest_monitor(&c, "rg-app-dev-01"), Some(1));
         assert_eq!(suggest_monitor(&c, "rg-misc"), None);
     }
 

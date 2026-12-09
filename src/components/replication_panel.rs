@@ -3,16 +3,17 @@ use crate::services::replication::{self, LakehouseRef, MonitorCandidate, Replica
 use dioxus::prelude::*;
 
 /// A check older than this means the monitor itself stopped writing, which
-/// matters as much as anything the last check says.
-const STALE_AFTER_SECS: i64 = 15 * 60;
+/// matters as much as anything the last check says. A profile can set its
+/// own, for a monitor that runs less often.
+const DEFAULT_STALE_MINUTES: u32 = 15;
 
 #[derive(Props, Clone, PartialEq)]
 pub struct ReplicationPanelProps {
     pub az_config: AzConfig,
 }
 
-/// Sage X3 replication health, from the Lakehouse the replication monitor
-/// writes to (see `services::replication`).
+/// SQL Server replication health, from the Lakehouse a replication monitor
+/// writes to (see `services::replication` and docs/replication-contract.md).
 ///
 /// Nobody should have to know where that Lakehouse is: when the profile names
 /// none, the tab looks through the Fabric workspaces the user can see, uses
@@ -24,6 +25,12 @@ pub fn ReplicationPanel(props: ReplicationPanelProps) -> Element {
     let az: Signal<AzConfig> = use_signal(|| props.az_config.clone());
     let mut setting: Signal<String> = use_signal(|| props.az_config.replication_lakehouse.clone());
     let mut source: Signal<Option<String>> = use_signal(|| None);
+    let table = replication::table_name(&props.az_config.replication_table).to_string();
+    let table_sig: Signal<String> = use_signal(|| table.clone());
+    let stale_after_secs = i64::from(match props.az_config.replication_stale_minutes {
+        0 => DEFAULT_STALE_MINUTES,
+        m => m,
+    }) * 60;
 
     let mut health: Signal<Option<ReplicationHealth>> = use_signal(|| None);
     let mut loading: Signal<bool> = use_signal(|| false);
@@ -44,7 +51,8 @@ pub fn ReplicationPanel(props: ReplicationPanelProps) -> Element {
         loading.set(true);
         error.set(None);
         spawn(async move {
-            let result = replication::fetch_latest(&lh).await;
+            let table = table_sig.peek().clone();
+            let result = replication::fetch_latest(&lh, &table).await;
             if !guard.is_current(token) {
                 return;
             }
@@ -74,7 +82,8 @@ pub fn ReplicationPanel(props: ReplicationPanelProps) -> Element {
         discovering.set(true);
         discover_error.set(None);
         spawn(async move {
-            let result = replication::discover_monitors().await;
+            let table = table_sig.peek().clone();
+            let result = replication::discover_monitors(&table).await;
             discovering.set(false);
             match result {
                 Ok(found) => {
@@ -115,7 +124,7 @@ pub fn ReplicationPanel(props: ReplicationPanelProps) -> Element {
     rsx! {
         div { class: "func-panel repl-panel",
             div { class: "func-header",
-                h2 { "Sage X3 replication" }
+                h2 { "Replication" }
                 if let Some(src) = source.read().clone() {
                     span { class: "repl-source", "{src}" }
                 }
@@ -152,8 +161,9 @@ pub fn ReplicationPanel(props: ReplicationPanelProps) -> Element {
                         if list.is_empty() {
                             div { class: "func-note repl-setup",
                                 "None of the Fabric workspaces you can see has a Lakehouse with the \
-                                 replication monitor's table (health_replication_db). Ask for the Viewer \
-                                 role on the workspace it writes to, then try again."
+                                 replication monitor's table ({table}). Ask for the Viewer role on the \
+                                 workspace it writes to, then try again. A profile with no replication \
+                                 to watch can hide this tab in its settings."
                             }
                             button { class: "btn btn-small", onclick: move |_| discover(true), "Try again" }
                         } else {
@@ -203,11 +213,11 @@ pub fn ReplicationPanel(props: ReplicationPanelProps) -> Element {
                     div { class: "func-loading", "Reading the latest check from OneLake…" }
                 }
                 if let Some(h) = current {
-                    HealthView { health: h }
+                    HealthView { health: h, stale_after_secs }
                 }
                 div { class: "func-note",
-                    "Read from the Lakehouse's OneLake files (table health_replication_db), \
-                     not its SQL endpoint. Needs the Viewer role on the Fabric workspace."
+                    "Read from the Lakehouse's OneLake files (table {table}), not its SQL \
+                     endpoint. Needs the Viewer role on the Fabric workspace."
                 }
             }
         }
@@ -217,13 +227,14 @@ pub fn ReplicationPanel(props: ReplicationPanelProps) -> Element {
 #[derive(Props, Clone, PartialEq)]
 struct HealthViewProps {
     health: ReplicationHealth,
+    stale_after_secs: i64,
 }
 
 #[component]
 fn HealthView(props: HealthViewProps) -> Element {
     let h = props.health;
     let age = h.age_secs(chrono::Utc::now());
-    let stale = age.is_none_or(|a| a > STALE_AFTER_SECS);
+    let stale = age.is_none_or(|a| a > props.stale_after_secs);
     let worst_latency = h.subscriptions.iter().filter_map(|s| s.latency_s).max();
     let behind = h
         .subscriptions

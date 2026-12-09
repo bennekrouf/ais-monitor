@@ -123,12 +123,23 @@ pub struct AzConfig {
     /// Optional Azure DevOps project name, paired with `devops_org`.
     #[serde(default)]
     pub devops_project: String,
-    /// Optional Fabric Lakehouse the Sage X3 replication monitor writes its
-    /// checks to (table `health_replication_db`): the Lakehouse URL from the
-    /// Fabric portal, or `<workspace id>/<lakehouse id>`. Empty hides nothing
-    /// but leaves the Replication tab explaining how to set it.
+    /// Optional Fabric Lakehouse a SQL Server replication monitor writes its
+    /// checks to: the Lakehouse URL from the Fabric portal, or
+    /// `<workspace id>/<lakehouse id>`. Empty: the Replication tab looks for
+    /// it in the Fabric workspaces the user can see.
     #[serde(default)]
     pub replication_lakehouse: String,
+    /// Optional table the monitor writes to in that Lakehouse. Empty means
+    /// `health_replication_db` (see docs/replication-contract.md).
+    #[serde(default)]
+    pub replication_table: String,
+    /// Minutes without a new check before the monitor is called silent.
+    /// 0 means the default, 15.
+    #[serde(default)]
+    pub replication_stale_minutes: u32,
+    /// Hides the Replication tab for a profile with no replication to watch.
+    #[serde(default)]
+    pub hide_replication: bool,
 }
 
 #[component]

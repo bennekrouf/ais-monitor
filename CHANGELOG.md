@@ -16,6 +16,19 @@ Each heading is dated on the day its tag was pushed. Releases that carried only
 build or packaging work say so rather than being hidden: the version numbers a
 user sees in the update prompt should all be accounted for.
 
+## [Unreleased]
+
+### Changed
+
+- The **Replication** tab is no longer tied to one ERP: it shows any SQL
+  Server replication whose monitor writes the row format now documented in
+  the repository, so the tab can be used beyond the setup it was built for.
+- Profiles get three replication settings: the monitor's table, when its
+  name is not `health_replication_db`; how many minutes without a new check
+  before the monitor is called silent, for monitors that run less often than
+  every few minutes; and a switch to hide the Replication tab for profiles
+  with no replication to watch.
+
 ## [0.3.51] - 2026-12-09
 
 ### Added

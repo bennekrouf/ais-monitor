@@ -37,6 +37,7 @@ pub struct MainScreenProps {
 #[component]
 pub fn MainScreen(props: MainScreenProps) -> Element {
     let az = props.az_config.clone();
+    let show_replication = !az.hide_replication;
 
     // ── Signals ──────────────────────────────────────────────────────────
     // is_light is owned by the root App so theme applies to Welcome too.
@@ -741,11 +742,13 @@ pub fn MainScreen(props: MainScreenProps) -> Element {
                                     onclick: move |_| view_mode.set(ViewMode::HealthCheck),
                                     "✅"
                                 }
-                                button {
-                                    class: if is_replication { "topbar-tab active" } else { "topbar-tab" },
-                                    title: "Replication — Sage X3 replication health from its Fabric monitor",
-                                    onclick: move |_| view_mode.set(ViewMode::Replication),
-                                    "🔁"
+                                if show_replication {
+                                    button {
+                                        class: if is_replication { "topbar-tab active" } else { "topbar-tab" },
+                                        title: "Replication — SQL Server replication health from its Fabric monitor",
+                                        onclick: move |_| view_mode.set(ViewMode::Replication),
+                                        "🔁"
+                                    }
                                 }
                             }
                             // ── Inspect: drill into a specific resource ──
