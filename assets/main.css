@@ -2983,3 +2983,7 @@ button.update-banner-link {
     margin-left: 8px; font-size: 10.5px; padding: 2px 6px; border-radius: 4px;
     color: var(--green); border: 1px solid var(--green);
 }
+.mcp-client { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.mcp-client .mcp-label { margin: 0; }
+.mcp-client-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.mcp-error { color: var(--red); }
