@@ -766,8 +766,13 @@ jobs:
       #   /var/www/mayorana-downloads/ais-monitor/{<tag>,latest}/
       #
       # `latest/` is synced with --delete so it always matches exactly this
-      # release: when a platform fails to build, its download 404s instead of
-      # quietly serving the previous version under this version's checksum.
+      # release, and only when every platform built. A release missing one
+      # (v0.3.52: build-mac cancelled) used to be synced anyway, and --delete
+      # took that platform's download off `latest/`: the public DMG link
+      # 404'd until the next release. Now such a release is published at its
+      # versioned URL only, `latest/` keeps the previous complete release
+      # (its own latest.json and checksums, so nothing is served under the
+      # wrong version), and the run fails at its last step so the gap is seen.
       #
       # No mkdir over ssh: the deploy key is confined with rrsync and gets no
       # shell. rsync creates the final path component, and <root>/ais-monitor
@@ -821,9 +826,33 @@ jobs:
 
           SSH="ssh -i $HOME/.ssh/dist_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
 
+          # Every download a platform build produces. Keep in step with the
+          # upload-artifact steps of build-mac, build-windows and build-linux.
+          REQUIRED=(
+            ais-monitor-macos-arm64.dmg
+            ais-monitor-tui-aarch64-apple-darwin
+            ais-monitor-setup.exe
+            ais-monitor-tui-x86_64-pc-windows-msvc.exe
+            ais-monitor-linux-x86_64.tar.gz
+            ais-monitor-tui-x86_64-unknown-linux-gnu
+          )
+          MISSING=()
+          for f in "${REQUIRED[@]}"; do
+            [ -f "release/$f" ] || MISSING+=("$f")
+          done
+
           # Versioned copy first: if the latest/ sync then fails, the release
           # is still fetchable at its immutable URL.
           rsync -av --chmod=F644 -e "$SSH" release/ "$SSH_USER@$SSH_HOST:$ROOT/$TAG/"
+
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            echo "::error::$TAG is missing ${MISSING[*]} — published at $ROOT/$TAG/ only; latest/ left on the previous complete release."
+            # The GitHub Release below is still created; the last step fails
+            # the run.
+            echo "INCOMPLETE_RELEASE=${MISSING[*]}" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
           rsync -av --delete --chmod=F644 -e "$SSH" release/ "$SSH_USER@$SSH_HOST:$ROOT/latest/"
 
           echo "Published $TAG → $SSH_HOST:$ROOT/{$TAG,latest}/"
@@ -910,3 +939,10 @@ jobs:
             --notes-file notes.md \
             release/latest.json \
             release/releases.json
+
+      # Last, so the GitHub Release above is created either way.
+      - name: Fail when a platform is missing
+        if: env.INCOMPLETE_RELEASE != ''
+        run: |
+          echo "::error::Not on latest/: missing $INCOMPLETE_RELEASE. Re-run the failed build jobs, or cut a new release."
+          exit 1
