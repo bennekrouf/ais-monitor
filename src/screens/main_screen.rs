@@ -98,6 +98,15 @@ pub fn MainScreen(props: MainScreenProps) -> Element {
     let mut visited_diagnostics = use_signal(|| false);
     let mut visited_var_groups = use_signal(|| false);
     let mut visited_replication = use_signal(|| false);
+    // Lets the Replication panel, which stays mounted, auto-refresh only
+    // while it is on screen.
+    let mut replication_active = use_signal(|| false);
+    use_effect(move || {
+        let on = *view_mode.read() == ViewMode::Replication;
+        if *replication_active.peek() != on {
+            replication_active.set(on);
+        }
+    });
     use_effect(move || match *view_mode.read() {
         ViewMode::Graph => graph_visible.set(true),
         ViewMode::EventGrid => {
@@ -1408,7 +1417,7 @@ pub fn MainScreen(props: MainScreenProps) -> Element {
                             div { class: "main-content", style: "{replication_style}",
                                 div { class: "detail-pane",
                                     if *visited_replication.read() {
-                                        ReplicationPanel { az_config: az.clone() }
+                                        ReplicationPanel { az_config: az.clone(), active: replication_active }
                                     }
                                 }
                             }

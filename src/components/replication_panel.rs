@@ -1,5 +1,5 @@
 use crate::components::chain_detail::AzConfig;
-use crate::services::replication::{self, LakehouseRef, MonitorCandidate, ReplicationHealth};
+use crate::services::replication::{self, LakehouseRef, MonitorCandidate, Poll, ReplicationHealth};
 use dioxus::prelude::*;
 
 /// A check older than this means the monitor itself stopped writing, which
@@ -7,9 +7,19 @@ use dioxus::prelude::*;
 /// own, for a monitor that runs less often.
 const DEFAULT_STALE_MINUTES: u32 = 15;
 
+/// Auto-refresh interval until the user picks another. About the pace a
+/// monitor writes at: refreshing faster mostly reads the same check again.
+const DEFAULT_AUTO_SECS: u64 = 60;
+/// How often the auto-refresh loop wakes to see whether a read is due, so a
+/// tab shown again or an interval changed is picked up within seconds.
+const AUTO_TICK_SECS: u64 = 5;
+
 #[derive(Props, Clone, PartialEq)]
 pub struct ReplicationPanelProps {
     pub az_config: AzConfig,
+    /// Whether the tab is the one on screen. The panel stays mounted when
+    /// another tab is shown; auto-refresh only reads while this is true.
+    pub active: Signal<bool>,
 }
 
 /// SQL Server replication health, from the Lakehouse a replication monitor
@@ -46,23 +56,75 @@ pub fn ReplicationPanel(props: ReplicationPanelProps) -> Element {
     // the suggestion being taken again behind their back.
     let mut picking: Signal<bool> = use_signal(|| false);
 
+    // Newest Delta commit seen: a refresh then only asks for the commits
+    // after it. `None` means the next read lists the whole log.
+    let mut version: Signal<Option<u64>> = use_signal(|| None);
+    // When the tab last read OneLake, whether or not a new check was found.
+    let mut read_at: Signal<Option<chrono::DateTime<chrono::Utc>>> = use_signal(|| None);
+    let mut auto: Signal<bool> = use_signal(|| true);
+    let mut auto_secs: Signal<u64> = use_signal(|| DEFAULT_AUTO_SECS);
+    let active = props.active;
+
+    // Only `peek` in here: it runs from the auto-refresh loop, and a `read`
+    // would subscribe that scope to signals this then writes.
     let mut fetch = move |lh: LakehouseRef| {
         let token = guard.begin();
         loading.set(true);
-        error.set(None);
+        let known = *version.peek();
         spawn(async move {
             let table = table_sig.peek().clone();
-            let result = replication::fetch_latest(&lh, &table).await;
+            let result = match known {
+                Some(v) => replication::poll_after(&lh, &table, v).await,
+                None => replication::fetch_latest(&lh, &table).await.map(Poll::New),
+            };
             if !guard.is_current(token) {
                 return;
             }
             match result {
-                Ok(h) => health.set(Some(h)),
-                Err(e) => error.set(Some(e)),
+                Ok(Poll::New(latest)) => {
+                    health.set(Some(latest.health));
+                    version.set(Some(latest.version));
+                    error.set(None);
+                }
+                Ok(Poll::Unchanged(v)) => {
+                    version.set(Some(v));
+                    error.set(None);
+                }
+                Err(e) => {
+                    // Not retried on a timer: an access or network problem
+                    // would only repeat. Refresh, or Auto, starts again.
+                    if *auto.peek() {
+                        auto.set(false);
+                        error.set(Some(format!("{e} (auto-refresh paused)")));
+                    } else {
+                        error.set(Some(e));
+                    }
+                }
             }
+            read_at.set(Some(chrono::Utc::now()));
             loading.set(false);
         });
     };
+
+    use_hook(move || {
+        spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(AUTO_TICK_SECS)).await;
+                if !*auto.peek() || !*active.peek() || *loading.peek() {
+                    continue;
+                }
+                let due = read_at.peek().is_some_and(|t| {
+                    (chrono::Utc::now() - t).num_seconds() >= *auto_secs.peek() as i64
+                });
+                if !due {
+                    continue;
+                }
+                if let Some(lh) = replication::parse_lakehouse_ref(&setting.peek()) {
+                    fetch(lh);
+                }
+            }
+        });
+    });
 
     let mut use_monitor = move |c: MonitorCandidate| {
         let mut cfg = az.read().clone();
@@ -72,6 +134,7 @@ pub fn ReplicationPanel(props: ReplicationPanelProps) -> Element {
         source.set(Some(format!("{} · {}", c.workspace_name, c.lakehouse_name)));
         picking.set(false);
         health.set(None);
+        version.set(None);
         if let Some(lh) = replication::parse_lakehouse_ref(&c.setting()) {
             fetch(lh);
         }
@@ -145,6 +208,40 @@ pub fn ReplicationPanel(props: ReplicationPanelProps) -> Element {
                         title: "Look for the replication monitor in your Fabric workspaces again",
                         onclick: move |_| discover(true),
                         "Change monitor"
+                    }
+                    button {
+                        class: if *auto.read() { "btn btn-small btn-poll active" } else { "btn btn-small btn-poll" },
+                        title: "Read the latest check on a timer while this tab is on screen",
+                        onclick: move |_| {
+                            let on = !*auto.peek();
+                            auto.set(on);
+                            if on {
+                                if let Some(lh) = replication::parse_lakehouse_ref(&setting.peek()) {
+                                    fetch(lh);
+                                }
+                            }
+                        },
+                        if *auto.read() { "Auto: ON" } else { "Auto: OFF" }
+                    }
+                    if *auto.read() {
+                        select {
+                            class: "select-depth",
+                            value: "{auto_secs.read()}",
+                            onchange: move |e: Event<FormData>| {
+                                if let Ok(v) = e.value().parse::<u64>() {
+                                    auto_secs.set(v);
+                                }
+                            },
+                            option { value: "30", "30s" }
+                            option { value: "60", "1m" }
+                            option { value: "300", "5m" }
+                        }
+                    }
+                    if let Some(t) = *read_at.read() {
+                        span { class: "repl-source",
+                            title: "When this tab last read OneLake. \"Last check\" below is when the monitor itself last ran.",
+                            { format!("read at {}", t.with_timezone(&chrono::Local).format("%H:%M:%S")) }
+                        }
                     }
                 }
             }

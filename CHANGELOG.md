@@ -16,6 +16,22 @@ Each heading is dated on the day its tag was pushed. Releases that carried only
 build or packaging work say so rather than being hidden: the version numbers a
 user sees in the update prompt should all be accounted for.
 
+## [Unreleased]
+
+### Added
+
+- The **Replication** tab refreshes itself: every minute by default, or every
+  30 seconds or 5 minutes, while the tab is on screen. **Auto** turns it off,
+  and it pauses on its own after a failed read rather than repeating it. The
+  header shows when the tab last read the monitor, next to "Last check",
+  which is when the monitor itself last ran.
+
+### Changed
+
+- Refreshing the **Replication** tab is much lighter: it only asks for the
+  monitor's checks written since the last read, instead of listing its whole
+  history each time.
+
 ## [0.3.54] - 2026-12-10
 
 ### Fixed

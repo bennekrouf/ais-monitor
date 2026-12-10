@@ -425,43 +425,128 @@ pub fn suggest_monitor(candidates: &[MonitorCandidate], profile_rg: &str) -> Opt
         })
 }
 
-/// The latest check recorded in the Lakehouse's `table`.
-pub async fn fetch_latest(lh: &LakehouseRef, table: &str) -> Result<ReplicationHealth, String> {
-    let token = tokio::task::spawn_blocking(storage_token)
-        .await
-        .map_err(|e| e.to_string())??;
-    let client = reqwest::Client::new();
-    let log_dir = format!("{}/Tables/{table}/_delta_log", lh.lakehouse);
+/// The latest check and the Delta version it was read at, so a later
+/// [`poll_after`] only has to look at what came after it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Latest {
+    pub health: ReplicationHealth,
+    /// Newest commit seen when this was read.
+    pub version: u64,
+}
 
-    let mut commits = list_commits(&client, &token, &lh.workspace, &log_dir, table).await?;
-    if commits.is_empty() {
+/// What a [`poll_after`] found.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Poll {
+    /// No new check since the version given: the newest commit is this one
+    /// (the same, or maintenance commits that added no check).
+    Unchanged(u64),
+    New(Latest),
+}
+
+/// Commits probed one by one after a known version before falling back to
+/// listing the whole log. A monitor writing every minute adds about one per
+/// refresh, so a full listing is only needed after a long gap.
+const MAX_PROBE: u64 = 20;
+
+/// The latest check recorded in the Lakehouse's `table`. Lists the whole
+/// Delta log: for the first read, and when [`poll_after`] fell too far behind.
+pub async fn fetch_latest(lh: &LakehouseRef, table: &str) -> Result<Latest, String> {
+    let (client, token) = onelake_client().await?;
+    let log_dir = log_dir(lh, table);
+
+    let names = list_commits(&client, &token, &lh.workspace, &log_dir, table).await?;
+    let mut versions: Vec<u64> = names.iter().filter_map(|n| commit_version(n)).collect();
+    if versions.is_empty() {
         return Err(format!(
             "No Delta commits found for {table} in this Lakehouse. Is the replication \
              monitor writing to it?"
         ));
     }
-    commits.sort_unstable_by(|a, b| b.cmp(a));
+    versions.sort_unstable_by(|a, b| b.cmp(a));
+    let newest = versions[0];
 
-    let mut data_file = None;
-    for commit in commits.iter().take(COMMITS_TO_SCAN) {
-        let url = format!("{ONELAKE}/{}/{log_dir}/{commit}", lh.workspace);
-        let body = get(&client, &token, &url, table).await?;
+    for &v in versions.iter().take(COMMITS_TO_SCAN) {
+        let body = get(&client, &token, &commit_url(lh, &log_dir, v), table).await?;
         if let Some(path) = added_file(&String::from_utf8_lossy(&body)) {
-            data_file = Some(path);
-            break;
+            let health = read_check(&client, &token, lh, table, &path).await?;
+            return Ok(Latest {
+                health,
+                version: newest,
+            });
         }
     }
-    let Some(path) = data_file else {
-        return Err(format!(
-            "None of the last {COMMITS_TO_SCAN} commits of {table} added a file."
-        ));
-    };
+    Err(format!(
+        "None of the last {COMMITS_TO_SCAN} commits of {table} added a file."
+    ))
+}
 
+/// The latest check if one was recorded after `version`, found by asking for
+/// the next commits by name rather than listing the log: one or two small
+/// requests when nothing or one check is new.
+pub async fn poll_after(lh: &LakehouseRef, table: &str, version: u64) -> Result<Poll, String> {
+    let (client, token) = onelake_client().await?;
+    let log_dir = log_dir(lh, table);
+
+    // Bodies of the commits after `version`, oldest first.
+    let mut new_commits: Vec<(u64, bytes::Bytes)> = Vec::new();
+    for v in version + 1..=version + MAX_PROBE {
+        match get_if_exists(&client, &token, &commit_url(lh, &log_dir, v), table).await? {
+            Some(body) => new_commits.push((v, body)),
+            None => break,
+        }
+    }
+    let Some(&(newest, _)) = new_commits.last() else {
+        return Ok(Poll::Unchanged(version));
+    };
+    if new_commits.len() as u64 == MAX_PROBE {
+        // Far behind (the tab was left without refreshing for a long time):
+        // the listing finds the true newest commit in one go.
+        return fetch_latest(lh, table).await.map(Poll::New);
+    }
+    for (_, body) in new_commits.iter().rev() {
+        if let Some(path) = added_file(&String::from_utf8_lossy(body)) {
+            let health = read_check(&client, &token, lh, table, &path).await?;
+            return Ok(Poll::New(Latest {
+                health,
+                version: newest,
+            }));
+        }
+    }
+    Ok(Poll::Unchanged(newest))
+}
+
+async fn onelake_client() -> Result<(reqwest::Client, String), String> {
+    let token = tokio::task::spawn_blocking(storage_token)
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok((reqwest::Client::new(), token))
+}
+
+fn log_dir(lh: &LakehouseRef, table: &str) -> String {
+    format!("{}/Tables/{table}/_delta_log", lh.lakehouse)
+}
+
+fn commit_url(lh: &LakehouseRef, log_dir: &str, version: u64) -> String {
+    format!("{ONELAKE}/{}/{log_dir}/{version:020}.json", lh.workspace)
+}
+
+/// `00000000000000000123.json` → 123.
+fn commit_version(name: &str) -> Option<u64> {
+    name.strip_suffix(".json")?.parse().ok()
+}
+
+async fn read_check(
+    client: &reqwest::Client,
+    token: &str,
+    lh: &LakehouseRef,
+    table: &str,
+    path: &str,
+) -> Result<ReplicationHealth, String> {
     let url = format!(
         "{ONELAKE}/{}/{}/Tables/{table}/{path}",
         lh.workspace, lh.lakehouse
     );
-    let bytes = get(&client, &token, &url, table).await?;
+    let bytes = get(client, token, &url, table).await?;
     let row = first_row_json(bytes, table)?;
     Ok(parse_health(&row))
 }
@@ -583,6 +668,34 @@ async fn get(
     resp.bytes().await.map_err(|e| format!("OneLake: {e}"))
 }
 
+/// Like [`get`], but a file that does not exist (yet) is `None`, not an error.
+async fn get_if_exists(
+    client: &reqwest::Client,
+    token: &str,
+    url: &str,
+    table: &str,
+) -> Result<Option<bytes::Bytes>, String> {
+    let resp = client
+        .get(url)
+        .bearer_auth(token)
+        .header("x-ms-version", DFS_VERSION)
+        .send()
+        .await
+        .map_err(|e| format!("OneLake: {e}"))?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(onelake_error(status, &body, table));
+    }
+    resp.bytes()
+        .await
+        .map(Some)
+        .map_err(|e| format!("OneLake: {e}"))
+}
+
 fn onelake_error(status: reqwest::StatusCode, body: &str, table: &str) -> String {
     match status.as_u16() {
         401 | 403 => "OneLake refused access. You need at least the Viewer role on this \
@@ -615,6 +728,27 @@ mod tests {
 
     const WS: &str = "11111111-2222-4333-8444-555555555555";
     const LH: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+
+    #[test]
+    fn commit_names_and_urls_round_trip() {
+        assert_eq!(commit_version("00000000000000000123.json"), Some(123));
+        assert_eq!(
+            commit_version("00000000000000000123.checkpoint.parquet"),
+            None
+        );
+        assert_eq!(commit_version("_last_checkpoint"), None);
+        let lh = LakehouseRef {
+            workspace: WS.into(),
+            lakehouse: LH.into(),
+        };
+        let url = commit_url(&lh, &log_dir(&lh, DEFAULT_TABLE), 123);
+        assert!(
+            url.ends_with("/_delta_log/00000000000000000123.json"),
+            "{url}"
+        );
+        let name = url.rsplit('/').next().unwrap();
+        assert_eq!(commit_version(name), Some(123));
+    }
 
     #[test]
     fn table_name_defaults_and_refuses_paths() {
@@ -749,7 +883,10 @@ mod tests {
         let setting =
             std::env::var("AIS_REPLICATION_LAKEHOUSE").expect("set AIS_REPLICATION_LAKEHOUSE");
         let lh = parse_lakehouse_ref(&setting).expect("workspace/lakehouse ids");
-        let h = fetch_latest(&lh, DEFAULT_TABLE).await.expect("fetch");
+        let h = fetch_latest(&lh, DEFAULT_TABLE)
+            .await
+            .expect("fetch")
+            .health;
         println!("{h:#?}");
         assert!(!h.checked_at.is_empty());
     }
