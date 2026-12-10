@@ -16,6 +16,14 @@ Each heading is dated on the day its tag was pushed. Releases that carried only
 build or packaging work say so rather than being hidden: the version numbers a
 user sees in the update prompt should all be accounted for.
 
+## [Unreleased]
+
+### Added
+
+- A **Sign in again** button appears when Azure reports an expired token, so you
+  can re-authenticate without leaving the app. The button is disabled while the
+  sign-in is in progress.
+
 ## [0.3.56] - 2026-12-10
 
 ### Changed
