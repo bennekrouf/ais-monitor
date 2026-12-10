@@ -16,6 +16,16 @@ Each heading is dated on the day its tag was pushed. Releases that carried only
 build or packaging work say so rather than being hidden: the version numbers a
 user sees in the update prompt should all be accounted for.
 
+## [Unreleased]
+
+### Fixed
+
+- The "latest" download links on mayorana.ch no longer break when one
+  platform fails to build in a release: such a release is published at its
+  own version's links only, and "latest" keeps serving the previous complete
+  release. Version 0.3.52 had left the macOS download returning an error
+  until the next release.
+
 ## [0.3.53] - 2026-12-10
 
 ### Changed
