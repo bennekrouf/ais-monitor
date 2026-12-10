@@ -157,7 +157,7 @@ fn sample_object_by_name(name: &str) -> Value {
     match name.to_lowercase().as_str() {
         "cloudevent" => json!({
             "specversion": "1.0",
-            "type": "com.oryx.event",
+            "type": "com.example.event",
             "source": "manual",
             "id": "TEST-001",
             "time": "2026-01-01T00:00:00Z",
@@ -281,11 +281,11 @@ pub(crate) fn sample_named(name: &str, schema: &Value) -> Value {
     } else if n == "environment" || n.contains("env") {
         "dev"
     } else if n == "module" {
-        "SageX3"
+        "ERP"
     } else if n == "source" {
         "manual"
     } else if n == "type" {
-        "com.oryx.event"
+        "com.example.event"
     } else if n == "specversion" {
         "1.0"
     } else if n.contains("schema") {

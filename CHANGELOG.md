@@ -16,6 +16,14 @@ Each heading is dated on the day its tag was pushed. Releases that carried only
 build or packaging work say so rather than being hidden: the version numbers a
 user sees in the update prompt should all be accounted for.
 
+## [Unreleased]
+
+### Changed
+
+- Sample payloads suggested when triggering a workflow, and the filename
+  example when announcing a file, now use neutral example values
+  (`com.example.event`, `ERP`, `ACME.IMPORT.…`).
+
 ## [0.3.52] - 2026-12-09
 
 ### Changed
