@@ -1,12 +1,18 @@
-//! How to use AIS Monitor from Claude or Codex: what to paste, and where.
+//! How to use AIS Monitor from Claude or Codex: adds it to the clients on this
+//! computer, and takes it out again.
 //!
 //! The server is this executable started as `ais-monitor mcp`. desktop-kit
 //! works out the command from where the app runs, so the snippets are right
-//! wherever it was installed. Its own connect window needs a newer Dioxus than
-//! this app runs; the strings are the same.
+//! wherever it was installed. The kit's own connect window needs a newer Dioxus
+//! than this app runs, so this one is drawn here over the kit's installer.
 
+use std::collections::HashMap;
+
+use desktop_kit::mcp::clients::{self, Client, State};
 use desktop_kit::mcp::Connect;
 use dioxus::prelude::*;
+
+const ID: &str = "ais-monitor";
 
 /// The MCP button, and the window it opens.
 #[component]
@@ -27,7 +33,38 @@ pub fn McpButton(class: String) -> Element {
 
 #[component]
 fn McpDialog(on_close: EventHandler<()>) -> Element {
-    let connect = use_hook(|| Connect::new("ais-monitor"));
+    let command = use_signal(|| Connect::new(ID).command);
+    let mut states = use_signal(|| None::<Vec<(Client, State)>>);
+    let mut busy = use_signal(|| None::<Client>);
+    let mut failed = use_signal(HashMap::<Client, String>::new);
+    let mut changed = use_signal(|| false);
+
+    use_future(move || async move {
+        let c = command.peek().clone();
+        states.set(Some(clients::states(ID, &c).await));
+    });
+
+    let act = move |client: Client, install: bool| {
+        spawn(async move {
+            busy.set(Some(client));
+            failed.write().remove(&client);
+            let c = command.peek().clone();
+            let done = if install {
+                clients::install(client, ID, &c).await
+            } else {
+                clients::uninstall(client, ID).await
+            };
+            match done {
+                Ok(()) => changed.set(true),
+                Err(why) => {
+                    failed.write().insert(client, why);
+                }
+            }
+            states.set(Some(clients::states(ID, &c).await));
+            busy.set(None);
+        });
+    };
+
     rsx! {
         div { class: "mcp-backdrop", onclick: move |_| on_close.call(()) }
         div { class: "mcp-dialog",
@@ -44,20 +81,29 @@ fn McpDialog(on_close: EventHandler<()>) -> Element {
                 button { class: "btn btn-small", title: "Close", onclick: move |_| on_close.call(()), "✕" }
             }
             div { class: "mcp-dialog-body",
-                p { class: "mcp-label", "1 · Claude Desktop" }
-                p { class: "mcp-hint",
-                    "Settings → Developer → Edit Config, paste this in and save, then quit Claude and open it \
-                     again. If the file already has an mcpServers section, add just the ais-monitor entry to it."
+                match states() {
+                    None => rsx! { p { class: "mcp-hint", "Looking at what is on this computer…" } },
+                    Some(list) => rsx! {
+                        for (client, state) in list {
+                            ClientRow {
+                                client,
+                                state,
+                                busy: busy() == Some(client),
+                                locked: busy().is_some(),
+                                error: failed.read().get(&client).cloned(),
+                                on_install: move |_| act(client, true),
+                                on_uninstall: move |_| act(client, false),
+                            }
+                        }
+                    },
                 }
-                Snippet { text: connect.desktop.clone() }
-                p { class: "mcp-hint mcp-path", "The file: {connect.config_path}" }
-                p { class: "mcp-label", "2 · Claude Code" }
-                p { class: "mcp-hint", "Run this once in a terminal:" }
-                Snippet { text: connect.code.clone() }
-                p { class: "mcp-label", "3 · Codex" }
-                p { class: "mcp-hint", "Run this once in a terminal:" }
-                Snippet { text: connect.codex.clone() }
-                p { class: "mcp-label", "4 · Try it" }
+                if changed() {
+                    p { class: "mcp-hint mcp-note",
+                        "Done. Quit Claude and open it again, or start a new Claude Code or Codex session, \
+                         for AIS Monitor to appear."
+                    }
+                }
+                p { class: "mcp-label", "Try it" }
                 p { class: "mcp-hint",
                     "Sign in with az login as usual, then ask: “Which workflows of my dev Logic App failed \
                      today, and why?” Claude works on the connections saved here."
@@ -72,22 +118,50 @@ fn McpDialog(on_close: EventHandler<()>) -> Element {
     }
 }
 
-/// A block of text to paste somewhere else, with its own Copy button.
+/// One client: what it has of AIS Monitor, and the button that changes it.
 #[component]
-fn Snippet(text: String) -> Element {
-    let mut copied = use_signal(|| false);
-    let to_copy = text.clone();
+fn ClientRow(
+    client: Client,
+    state: State,
+    busy: bool,
+    locked: bool,
+    error: Option<String>,
+    on_install: EventHandler<()>,
+    on_uninstall: EventHandler<()>,
+) -> Element {
+    let status = match &state {
+        State::Missing => "Not on this computer".to_string(),
+        State::Absent => "Not added yet".to_string(),
+        State::Installed => "Added ✓".to_string(),
+        State::Elsewhere(path) => format!("Added, but it starts another copy: {path}"),
+        State::Unreadable(why) => format!("Could not be read: {why}"),
+    };
     rsx! {
-        div { class: "mcp-snippet-wrap",
-            pre { class: "mcp-snippet", "{text}" }
-            button {
-                class: "btn btn-small mcp-copy",
-                onclick: move |_| {
-                    if let Ok(mut cb) = arboard::Clipboard::new() {
-                        copied.set(cb.set_text(to_copy.clone()).is_ok());
+        div { class: "mcp-client",
+            div { class: "mcp-client-info",
+                p { class: "mcp-label", "{client.name()}" span { class: "mcp-hint", " · {client.about()}" } }
+                p { class: "mcp-hint", "{status}" }
+                if let Some(why) = error {
+                    p { class: "mcp-hint mcp-error", "{why}" }
+                }
+            }
+            div { class: "mcp-client-actions",
+                if state.installable() {
+                    button {
+                        class: "btn btn-small",
+                        disabled: locked,
+                        onclick: move |_| on_install.call(()),
+                        if busy { "…" } else if state.added() { "Update" } else { "Add" }
                     }
-                },
-                if copied() { "Copied ✓" } else { "Copy" }
+                }
+                if state.added() {
+                    button {
+                        class: "btn btn-small",
+                        disabled: locked,
+                        onclick: move |_| on_uninstall.call(()),
+                        "Remove"
+                    }
+                }
             }
         }
     }
