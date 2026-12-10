@@ -583,13 +583,19 @@ pub fn list_logic_apps(sub: &str, rg: &str) -> Result<Vec<String>, String> {
 /// `WorkflowMenuBlade` deep-link — without it the Portal fails the blade
 /// init with `ErrorInitializing: missing 'location'`.
 pub fn get_site_location(sub: &str, rg: &str, site: &str) -> Result<String, String> {
+    // `az webapp show` also POSTs `Microsoft.Web/sites/publishxml/action`
+    // (to fill the FTP publishing URL), which Reader-level roles lack, so it
+    // fails with AuthorizationFailed on read-only prod access. A plain
+    // `az resource show` needs only `Microsoft.Web/sites/read`.
     let output = az_command(&[
-        "webapp",
+        "resource",
         "show",
         "--subscription",
         sub,
         "--resource-group",
         rg,
+        "--resource-type",
+        "Microsoft.Web/sites",
         "--name",
         site,
         "--query",
@@ -598,7 +604,7 @@ pub fn get_site_location(sub: &str, rg: &str, site: &str) -> Result<String, Stri
         "tsv",
     ])
     .output()
-    .map_err(|e| format!("az webapp show failed: {e}"))?;
+    .map_err(|e| format!("az resource show failed: {e}"))?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }

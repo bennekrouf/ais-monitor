@@ -48,6 +48,8 @@ pub fn ReplicationPanel(props: ReplicationPanelProps) -> Element {
     // A refresh pressed while the last one is still reading must not let the
     // older answer land after the newer one.
     let mut guard = crate::hooks::fetch_guard::use_fetch_guard();
+    // Held true by `sign_in_and_wait` while the browser sign-in is pending.
+    let signing_in: Signal<bool> = use_signal(|| false);
 
     let mut candidates: Signal<Option<Vec<MonitorCandidate>>> = use_signal(|| None);
     let mut discovering: Signal<bool> = use_signal(|| false);
@@ -171,6 +173,24 @@ pub fn ReplicationPanel(props: ReplicationPanelProps) -> Element {
         },
     );
 
+    // An expired or missing `az` session is fixed by signing in, not by
+    // reading the error: offer the button instead of a dead end. Once the
+    // session is live, whatever failed is tried again and auto-refresh, which
+    // the failure paused, resumes.
+    let sign_in = move |_| {
+        let tenant = az.peek().tenant.clone();
+        crate::hooks::signin::sign_in_and_wait(&tenant, signing_in, move |_| {
+            error.set(None);
+            discover_error.set(None);
+            auto.set(true);
+            match replication::parse_lakehouse_ref(&setting.peek()) {
+                Some(lh) => fetch(lh),
+                None => discover(false),
+            }
+        });
+    };
+    let signing = *signing_in.read();
+
     let lakehouse = replication::parse_lakehouse_ref(&setting.read());
     let show_list = lakehouse.is_none() || *picking.read();
     let busy = *loading.read();
@@ -254,6 +274,9 @@ pub fn ReplicationPanel(props: ReplicationPanelProps) -> Element {
                         }
                     } else if let Some(e) = find_err {
                         div { class: "az-error", "Could not list your Fabric workspaces: {e}" }
+                        if needs_sign_in(&e) {
+                            SignInButton { signing, onclick: sign_in }
+                        }
                     } else if let Some(list) = found {
                         if list.is_empty() {
                             div { class: "func-note repl-setup",
@@ -305,6 +328,9 @@ pub fn ReplicationPanel(props: ReplicationPanelProps) -> Element {
             if lakehouse.is_some() {
                 if let Some(e) = err {
                     div { class: "az-error", "{e}" }
+                    if needs_sign_in(&e) {
+                        SignInButton { signing, onclick: sign_in }
+                    }
                 }
                 if busy && current.is_none() {
                     div { class: "func-loading", "Reading the latest check from OneLake…" }
@@ -316,6 +342,29 @@ pub fn ReplicationPanel(props: ReplicationPanelProps) -> Element {
                     "Read from the Lakehouse's OneLake files (table {table}), not its SQL \
                      endpoint. Needs the Viewer role on the Fabric workspace."
                 }
+            }
+        }
+    }
+}
+
+/// Whether re-running `az login` would fix this error. A missing role does
+/// not qualify: signing in again cannot grant one.
+fn needs_sign_in(e: &str) -> bool {
+    matches!(
+        crate::services::azure::classify_auth_error(e),
+        Some(crate::services::azure::AzAuthKind::TokenExpired)
+    )
+}
+
+#[component]
+fn SignInButton(signing: bool, onclick: EventHandler<MouseEvent>) -> Element {
+    rsx! {
+        div { style: "margin-top:8px;",
+            button {
+                class: "btn btn-small btn-primary",
+                disabled: signing,
+                onclick: move |e| onclick.call(e),
+                if signing { "Waiting for sign-in…" } else { "Sign in again" }
             }
         }
     }
