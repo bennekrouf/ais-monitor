@@ -1927,7 +1927,7 @@ pub fn ChainDetailView(props: ChainDetailProps) -> Element {
                                             input {
                                                 class: "sb-send-tpl-input",
                                                 r#type: "text",
-                                                placeholder: "Filename to announce, e.g. ORYX.NC4.IMPORT.…xlsx",
+                                                placeholder: "Filename to announce, e.g. ACME.IMPORT.…xlsx",
                                                 value: "{fname}",
                                                 oninput: move |e| tpl_filename.set(e.value()),
                                             }
