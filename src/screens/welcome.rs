@@ -10,15 +10,20 @@ pub struct WelcomeProps {
 
 /// Signs in and updates this screen as it lands.
 ///
-/// `busy` drives the "Checking…" panel for the whole wait, so the screen can
-/// never look idle while a sign-in is in flight.
+/// `busy` drives the "Waiting…" panel for the whole wait, so the screen can
+/// never look idle while a sign-in is in flight. `az_state` itself is left
+/// alone until the sign-in lands: the wait reports success only, so a
+/// "Checking" state set here would outlive a sign-in that never completes.
+/// For the same reason `error` is set up front and cleared on success; it is
+/// only shown once `busy` is false.
 fn start_login(
     mut az_state: Signal<AzLoginState>,
     mut sub_id: Signal<String>,
     busy: Signal<bool>,
+    mut error: Signal<Option<String>>,
     tenant: &str,
 ) {
-    az_state.set(AzLoginState::Checking);
+    error.set(Some("Azure sign-in was not completed.".into()));
     signin::sign_in_and_wait(tenant, busy, move |state| {
         if let AzLoginState::LoggedIn {
             ref subscription_id,
@@ -27,6 +32,7 @@ fn start_login(
         {
             sub_id.set(subscription_id.clone());
         }
+        error.set(None);
         az_state.set(state);
     });
 }
@@ -66,8 +72,8 @@ pub fn Welcome(props: WelcomeProps) -> Element {
     let mut sb_namespaces = use_signal(Vec::<String>::new);
     // "" | "subs" | "apps"
     let mut browse_loading = use_signal(String::new);
-    // Error feedback when `az login` fails to spawn (Windows: az.cmd not on PATH, etc.)
-    let mut login_error: Signal<Option<String>> = use_signal(|| None);
+    // Shown when a sign-in fails to start or is never completed.
+    let login_error: Signal<Option<String>> = use_signal(|| None);
     // Profile index currently being validated before open — drives the
     // "Checking…" state and disables its button while the az call is in flight.
     let mut validating_profile: Signal<Option<usize>> = use_signal(|| None);
@@ -155,6 +161,12 @@ pub fn Welcome(props: WelcomeProps) -> Element {
                         {
                             let state = az_state.read().clone();
                             match state {
+                                _ if *signing_in.read() => rsx! {
+                                    div { class: "az-status",
+                                        span { class: "dot pulse" }
+                                        span { "Waiting for you to sign in, in your browser..." }
+                                    }
+                                },
                                 AzLoginState::Checking => rsx! {
                                     div { class: "az-status",
                                         span { class: "dot pulse" }
@@ -169,7 +181,7 @@ pub fn Welcome(props: WelcomeProps) -> Element {
                                             style: "margin-left:10px; font-size:11px; background:none; border:1px solid currentColor; border-radius:4px; padding:1px 8px; cursor:pointer; opacity:0.6;",
                                             title: "Sign in with a different Azure account",
                                             onclick: move |_| {
-                                                start_login(az_state, sub_id, signing_in, "");
+                                                start_login(az_state, sub_id, signing_in, login_error, "");
                                             },
                                             "Switch account"
                                         }
@@ -238,8 +250,7 @@ pub fn Welcome(props: WelcomeProps) -> Element {
                                                 class: "btn-primary",
                                                 onclick: move |_| {
                                                     let tenant = tenant_input.read().clone();
-                                                    login_error.set(None);
-                                                    start_login(az_state, sub_id, signing_in, &tenant);
+                                                    start_login(az_state, sub_id, signing_in, login_error, &tenant);
                                                 },
                                                 "Connect to Azure"
                                             }
@@ -634,7 +645,7 @@ pub fn Welcome(props: WelcomeProps) -> Element {
                                                             class: "btn-primary",
                                                             style: "display:inline; padding:2px 10px; font-size:12px;",
                                                             onclick: move |_| {
-                                                                start_login(az_state, sub_id, signing_in, "");
+                                                                start_login(az_state, sub_id, signing_in, login_error, "");
                                                             },
                                                             "Log in again"
                                                         }
