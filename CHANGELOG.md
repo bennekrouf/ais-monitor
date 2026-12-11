@@ -16,6 +16,14 @@ Each heading is dated on the day its tag was pushed. Releases that carried only
 build or packaging work say so rather than being hidden: the version numbers a
 user sees in the update prompt should all be accounted for.
 
+## [Unreleased]
+
+### Fixed
+
+- The start screen no longer stays on **Checking Azure login...** forever when
+  a sign-in is abandoned or fails. It says it is waiting for your browser, then
+  offers **Connect to Azure** again if nothing happened within two minutes.
+
 ## [0.3.57] - 2026-12-10
 
 ### Added
