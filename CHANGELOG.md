@@ -16,6 +16,14 @@ Each heading is dated on the day its tag was pushed. Releases that carried only
 build or packaging work say so rather than being hidden: the version numbers a
 user sees in the update prompt should all be accounted for.
 
+## [Unreleased]
+
+### Changed
+
+- The top bar now keeps all controls on one line when the window is wide, and
+  wraps entire buttons or badges to the next row when it is narrow, so labels
+  never break mid-word.
+
 ## [0.3.58] - 2026-12-11
 
 ### Fixed
