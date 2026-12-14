@@ -435,14 +435,20 @@ body {
 
 /* ── Topbar ───────────────────────────────────────────────────────── */
 .topbar {
+    /* One height for every control in the bar: buttons, tab groups, chips
+       and the env badge all size to this, so the row reads as one line. */
+    --topbar-h: 28px;
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 5px 10px;
+    padding: 6px 10px;
     background: var(--bg1);
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
     min-height: 40px;
+    flex-wrap: wrap;        /* when narrow, whole controls move down a row —
+                               never a label wrapping inside its button */
+    row-gap: 6px;
 }
 
 .topbar-dir {
@@ -452,6 +458,9 @@ body {
     overflow: hidden;
     text-overflow: ellipsis;
     max-width: 400px;
+    min-width: 80px;
+    flex: 1 1 0;            /* basis 0: the path truncates before the bar
+                               wraps, then grows into any spare room */
     direction: rtl;
     text-align: left;
 }
@@ -465,13 +474,14 @@ body {
     display: flex;
     align-items: center;
     gap: 10px;              /* space *between* groups */
-    margin-left: 12px;
-    flex-wrap: wrap;
-    row-gap: 4px;
+    margin-left: 4px;
+    flex-wrap: nowrap;
     min-width: 0;
 }
 .topbar-group {
     display: flex;
+    height: var(--topbar-h);
+    box-sizing: border-box;
     border: 1px solid var(--border);
     border-radius: 6px;
     overflow: hidden;
@@ -480,8 +490,12 @@ body {
 .topbar-tab {
     font-family: inherit;
     font-size: 13px;
-    line-height: 1.5;
-    padding: 4px 10px;
+    line-height: 1;
+    height: 100%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 10px;
     min-width: 34px;
     border: none;
     background: transparent;
@@ -490,12 +504,72 @@ body {
     transition: background 0.12s, color 0.12s;
 }
 /* Tabs that keep a text label read better at the body size. */
-.topbar-tab.topbar-tab-text { font-size: 12px; padding: 4px 12px; }
+.topbar-tab.topbar-tab-text { font-size: 12px; padding: 0 12px; }
 .topbar-tab + .topbar-tab { border-left: 1px solid var(--border); }
 .topbar-tab:hover { background: var(--bg2); color: var(--text1); }
 .topbar-tab.active {
     background: var(--blue-bg);
     color: #fff;
+}
+
+/* Every button-like control in the topbar shares the bar height. */
+.topbar .btn,
+.topbar .btn-back,
+.topbar .btn-theme,
+.topbar-chip,
+.topbar-env {
+    height: var(--topbar-h);
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+.topbar .btn { padding: 0 12px; }
+.topbar .btn:disabled { opacity: 0.5; cursor: default; }
+.topbar .btn-back { padding: 0 10px; font-size: 12px; }
+.topbar .btn-theme { width: var(--topbar-h); padding: 0; font-size: 15px; }
+
+/* Action buttons sit in a segmented group, styled like the view tabs. */
+.topbar-actions .btn {
+    height: 100%;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+}
+.topbar-actions .btn + .btn { border-left: 1px solid var(--border); }
+.topbar-actions .btn:hover:not(:disabled) { background: var(--bg2); color: var(--text1); }
+
+/* Environment badge (Prod / UAT / …); its colour is set inline per profile. */
+.topbar-env {
+    padding: 0 10px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .05em;
+    color: #0d1117;
+}
+
+/* Managed-identity principal id, click to copy. */
+.topbar-chip {
+    padding: 0 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text2);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10px;
+    cursor: pointer;
+    transition: color 0.12s, border-color 0.12s;
+}
+.topbar-chip:hover { color: var(--text1); border-color: var(--text2); }
+
+.topbar-version {
+    font-size: 10px;
+    color: var(--text3);
+    white-space: nowrap;
 }
 
 /* ══════════════════════════════════════════════
@@ -1151,6 +1225,9 @@ body {
     align-items: center;
     gap: 8px;
     font-size: 12px;
+    height: var(--topbar-h, 28px);
+    white-space: nowrap;
+    flex-shrink: 0;
 }
 .login-banner .account-name {
     color: var(--text2);

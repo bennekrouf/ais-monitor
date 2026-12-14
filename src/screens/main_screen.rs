@@ -642,9 +642,8 @@ pub fn MainScreen(props: MainScreenProps) -> Element {
                 // Environment badge — colour-coded by profile label or resource name
                 if !env_label.is_empty() {
                     span {
-                        style: "padding:2px 9px; border-radius:10px; font-size:11px; font-weight:700; \
-                                letter-spacing:.05em; color:#0d1117; background:{env_color}; \
-                                flex-shrink:0; white-space:nowrap;",
+                        class: "topbar-env",
+                        style: "background:{env_color};",
                         "{env_label}"
                     }
                 }
@@ -657,9 +656,7 @@ pub fn MainScreen(props: MainScreenProps) -> Element {
                         let tooltip  = format!("Logic App managed identity\nPrincipal ID: {}\nClick to copy", p_full);
                         rsx! {
                             button {
-                                style: "background:none; border:1px solid #30363d; border-radius:4px; \
-                                        padding:1px 6px; font-size:10px; opacity:0.65; cursor:pointer; \
-                                        font-family:monospace; white-space:nowrap;",
+                                class: "topbar-chip",
                                 title: "{tooltip}",
                                 onclick: move |_| {
                                     if let Ok(mut cb) = arboard::Clipboard::new() {
@@ -678,8 +675,7 @@ pub fn MainScreen(props: MainScreenProps) -> Element {
                         rsx! {}
                     }
                 }
-                span {
-                    style: "font-size:10px; opacity:0.4; white-space:nowrap;",
+                span { class: "topbar-version",
                     { concat!("v", env!("CARGO_PKG_VERSION")) }
                 }
                 {
@@ -826,254 +822,257 @@ pub fn MainScreen(props: MainScreenProps) -> Element {
                         }
                     }
                 }
-                LinkAppsButton {
-                    subscription: az.subscription.clone(),
-                    app_name: az.app_name.clone(),
-                    disabled: *loading_chains.read(),
-                    on_saved: {
-                        let az = az.clone();
-                        move |_| {
-                            remote_chain::recompute_chains(&az.subscription, &az.app_name);
-                            links_changed += 1;
-                        }
-                    },
-                }
-                // Recompute links — rebuilds the chain graph from already-fetched
-                // workflow definitions plus a fresh read of the manual-links
-                // file (~/.ais/chains/*.txt), skipping the expensive per-workflow
-                // re-fetch. No confirm needed — it doesn't touch Azure data.
-                // Use this after editing the links file; use Refresh when the
-                // workflows themselves changed in Azure.
-                button {
-                    class: "btn btn-small",
-                    disabled: *loading_chains.read(),
-                    title: "Rebuild chains from the manual-links file without re-fetching workflows from Azure",
-                    onclick: {
-                        let az = az.clone();
-                        move |_| {
+                // ── Actions: one segmented group, like the view tabs ──
+                div { class: "topbar-group topbar-actions",
+                    LinkAppsButton {
+                        subscription: az.subscription.clone(),
+                        app_name: az.app_name.clone(),
+                        disabled: *loading_chains.read(),
+                        on_saved: {
                             let az = az.clone();
-                            let token = discovery_guard.begin();
-                            loading_chains.set(true);
-                            load_error.set(None);
-                            spawn(async move {
-                                let sub = az.subscription.clone();
-                                let app = az.app_name.clone();
-                                let sub2 = sub.clone();
-                                let rg = az.resource_group.clone();
-                                let app2 = app.clone();
-                                let local_dir = az.local_dir.clone();
-                                tokio::task::spawn_blocking(move || {
-                                    remote_chain::recompute_chains(&sub, &app);
-                                }).await.ok();
-                                let result = tokio::task::spawn_blocking(move || {
-                                    remote_chain::discover_chains_remote(&sub2, &rg, &app2, &local_dir)
-                                }).await;
-                                if !discovery_guard.is_current(token) {
-                                    return;
-                                }
-                                match result {
-                                    Ok(Ok(discovery)) => {
-                                        let discovered = discovery.chains;
-                                        let deployed: Vec<String> = discovered.iter()
-                                            .flat_map(|c| c.steps.iter().map(|s| s.workflow.clone()))
-                                            .collect();
-                                        activity::info(
-                                            "Recomputed chains",
-                                            format!(
-                                                "{} chain(s), {} unlinked",
-                                                discovered.len(), discovery.unlinked.len(),
-                                            ),
-                                        );
-                                        deployed_workflows.set(deployed);
-                                        chains.set(discovered);
-                                        unlinked_workflows.set(discovery.unlinked);
-                                    }
-                                    Ok(Err(e)) => {
-                                        activity::error("Recompute chains failed", "", e.clone());
-                                        load_error.set(Some(e));
-                                    }
-                                    Err(e) => {
-                                        let s = format!("{e}");
-                                        activity::error("Recompute chains panic", "", s.clone());
-                                        load_error.set(Some(s));
-                                    }
-                                }
-                                loading_chains.set(false);
-                            });
-                        }
-                    },
-                    if *loading_chains.read() { "Recomputing…" } else { "Recompute links" }
-                }
-
-                // Refresh button — opens a confirm modal before doing the work,
-                // since clearing the cache and re-fetching every workflow can
-                // be a multi-minute round trip on a large Logic App.
-                button {
-                    class: "btn btn-small",
-                    disabled: *loading_chains.read(),
-                    onclick: move |_| confirm_refresh.set(true),
-                    if *loading_chains.read() { "Refreshing…" } else { "Refresh" }
-                }
-
-                // ── Check all chains ─────────────────────────────────
-                {
-                    let is_busy = *checking_all.read() || *loading_chains.read();
-                    let (done, total) = *check_progress.read();
-                    let az2 = az.clone();
-                    rsx! {
-                        button {
-                            class: "btn btn-small",
-                            disabled: is_busy || chains.read().is_empty(),
-                            title: "Run health checks on all chains (success rate, dead letters, stuck runs)",
-                            onclick: {
-                                let workspace_dir_outer = workspace_dir.clone();
-                                move |_| {
-                                let az      = az2.clone();
-                                let all     = chains.read().clone();
-                                let total_n = all.len();
-                                let depth   = *run_depth.read();
-                                let workspace_dir_history = workspace_dir_outer.clone();
-                                checking_all.set(true);
-                                check_progress.set((0, total_n));
-                                activity::info(
-                                    "Check all started",
-                                    format!("{} chain(s), depth {}", total_n, depth),
-                                );
-
+                            move |_| {
+                                remote_chain::recompute_chains(&az.subscription, &az.app_name);
+                                links_changed += 1;
+                            }
+                        },
+                    }
+                    // Recompute links — rebuilds the chain graph from already-fetched
+                    // workflow definitions plus a fresh read of the manual-links
+                    // file (~/.ais/chains/*.txt), skipping the expensive per-workflow
+                    // re-fetch. No confirm needed — it doesn't touch Azure data.
+                    // Use this after editing the links file; use Refresh when the
+                    // workflows themselves changed in Azure.
+                    button {
+                        class: "btn btn-small",
+                        disabled: *loading_chains.read(),
+                        title: "Rebuild chains from the manual-links file without re-fetching workflows from Azure",
+                        onclick: {
+                            let az = az.clone();
+                            move |_| {
+                                let az = az.clone();
+                                let token = discovery_guard.begin();
+                                loading_chains.set(true);
+                                load_error.set(None);
                                 spawn(async move {
-                                    let mut failed_chains: Vec<(String, String)> = Vec::new();
-                                    // Check each chain sequentially to avoid hammering the API
-                                    for (idx, ch) in all.iter().enumerate() {
-                                        let sub  = az.subscription.clone();
-                                        let rg   = az.resource_group.clone();
-                                        let app  = az.app_name.clone();
-                                        // Fall back to the namespace MainScreen discovered post-mount
-                                        // when the profile doesn't have one configured.
-                                        let ns = if !az.sb_namespace.is_empty() {
-                                            az.sb_namespace.clone()
-                                        } else {
-                                            discovered_sb_namespace.read().clone().unwrap_or_default()
-                                        };
-                                        let steps  = ch.steps.iter().map(|s| s.workflow.clone()).collect::<Vec<_>>();
-                                        let queues = ch.queues.clone();
-                                        let label  = ch.label.clone();
-                                        let label_for_log = label.clone();
-
-                                        let probe = tokio::task::spawn_blocking(move || {
-                                            chain_probe::probe_chain(&sub, &rg, &app, &ns, &steps, &queues, depth)
-                                        }).await.unwrap_or_else(|_| chain_probe::ChainProbe {
-                                            health: ChainHealth::default(),
-                                            errors: vec!["spawn_blocking panic".into()],
-                                            runs: HashMap::new(),
-                                            queues: HashMap::new(),
-                                            halt: None,
-                                        });
-                                        let probe_halt = probe.halt;
-                                        let (health, errors, runs_map, q_statuses) =
-                                            (probe.health, probe.errors, probe.runs, probe.queues);
-
-                                        // Share the per-workflow runs with ChainDetailView so its
-                                        // per-workflow KPI columns can render after "Check all".
-                                        {
-                                            let mut map = chain_runs.read().clone();
-                                            map.insert(label.clone(), runs_map);
-                                            chain_runs.set(map);
-                                        }
-                                        // Same write-through for Active / Dead-Letter queue counts.
-                                        {
-                                            let mut map = chain_queue_statuses.read().clone();
-                                            map.insert(label.clone(), q_statuses);
-                                            chain_queue_statuses.set(map);
-                                        }
-
-                                        if !errors.is_empty() {
-                                            failed_chains.push((label_for_log.clone(), errors.join("\n")));
-                                        }
-
-                                        // Append a history point so the chain list can draw a sparkline.
-                                        let point = history_cache::HealthPoint {
-                                            ts: epoch_now(),
-                                            success_rate: health.success_rate,
-                                            dead_letters: health.dead_letters,
-                                            stuck_count: health.stuck_count,
-                                            failure_streak: health.failure_streak,
-                                        };
-                                        let dir_for_history = workspace_dir_history.clone();
-                                        let label_for_history = label_for_log.clone();
-                                        tokio::task::spawn_blocking(move || {
-                                            history_cache::append(&dir_for_history, &label_for_history, point);
-                                        }).await.ok();
-
-                                        // Write result into the shared health map
-                                        let mut map = chain_health.read().clone();
-                                        map.insert(label.clone(), health);
-                                        chain_health.set(map);
-                                        let mut lc = last_checked.read().clone();
-                                        lc.insert(label, epoch_now());
-                                        last_checked.set(lc);
-                                        check_progress.set((idx + 1, total_n));
-
-                                        // The failure is app-wide, so the remaining chains would
-                                        // only add identical errors — report what we have rather
-                                        // than walking the whole list to fail on each.
-                                        if let Some(reason) = probe_halt {
-                                            let (what, advice) = match reason {
-                                                chain_probe::ProbeHalt::Throttled => (
-                                                    "throttled",
-                                                    "Azure was throttling or resetting connections. \
-                                                     Wait a minute, then check again.",
+                                    let sub = az.subscription.clone();
+                                    let app = az.app_name.clone();
+                                    let sub2 = sub.clone();
+                                    let rg = az.resource_group.clone();
+                                    let app2 = app.clone();
+                                    let local_dir = az.local_dir.clone();
+                                    tokio::task::spawn_blocking(move || {
+                                        remote_chain::recompute_chains(&sub, &app);
+                                    }).await.ok();
+                                    let result = tokio::task::spawn_blocking(move || {
+                                        remote_chain::discover_chains_remote(&sub2, &rg, &app2, &local_dir)
+                                    }).await;
+                                    if !discovery_guard.is_current(token) {
+                                        return;
+                                    }
+                                    match result {
+                                        Ok(Ok(discovery)) => {
+                                            let discovered = discovery.chains;
+                                            let deployed: Vec<String> = discovered.iter()
+                                                .flat_map(|c| c.steps.iter().map(|s| s.workflow.clone()))
+                                                .collect();
+                                            activity::info(
+                                                "Recomputed chains",
+                                                format!(
+                                                    "{} chain(s), {} unlinked",
+                                                    discovered.len(), discovery.unlinked.len(),
                                                 ),
-                                                chain_probe::ProbeHalt::Unavailable => (
-                                                    "Azure unavailable",
-                                                    "Microsoft.Web returned a gateway error (502-504). \
-                                                     An Azure-side fault, not a problem with access or \
-                                                     this app — try again shortly.",
-                                                ),
-                                                chain_probe::ProbeHalt::Unauthorized => (
-                                                    "session expired",
-                                                    "Azure refused the hostruntime run-history read with \
-                                                     a token error — sign-in expired or was revoked. \
-                                                     Run `az login`, then check again.",
-                                                ),
-                                                chain_probe::ProbeHalt::MissingPermission => (
-                                                    "missing role",
-                                                    "Azure refused the hostruntime run-history read with \
-                                                     an RBAC denial — you're signed in, but that account \
-                                                     lacks the role needed on this Logic App. Signing in \
-                                                     again will not fix this; ask an Owner or User Access \
-                                                     Administrator for a role (Contributor, or Reader is \
-                                                     not enough for hostruntime calls).",
-                                                ),
-                                            };
-                                            activity::warn(
-                                                "Check all stopped early",
-                                                format!("{what} after {} of {} chain(s)", idx + 1, total_n),
-                                                advice.to_string(),
                                             );
-                                            break;
+                                            deployed_workflows.set(deployed);
+                                            chains.set(discovered);
+                                            unlinked_workflows.set(discovery.unlinked);
+                                        }
+                                        Ok(Err(e)) => {
+                                            activity::error("Recompute chains failed", "", e.clone());
+                                            load_error.set(Some(e));
+                                        }
+                                        Err(e) => {
+                                            let s = format!("{e}");
+                                            activity::error("Recompute chains panic", "", s.clone());
+                                            load_error.set(Some(s));
                                         }
                                     }
-                                    checking_all.set(false);
-                                    if failed_chains.is_empty() {
-                                        activity::ok("Check all completed", format!("{} chain(s)", total_n));
-                                    } else {
-                                        let summary = format!(
-                                            "{} of {} chain(s) had per-step errors",
-                                            failed_chains.len(), total_n,
-                                        );
-                                        let detail = failed_chains.iter()
-                                            .map(|(label, errs)| format!("• {label}\n{errs}"))
-                                            .collect::<Vec<_>>()
-                                            .join("\n\n");
-                                        activity::warn("Check all completed with errors", summary, detail);
-                                    }
+                                    loading_chains.set(false);
                                 });
+                            }
+                        },
+                        if *loading_chains.read() { "Recomputing…" } else { "Recompute links" }
+                    }
+
+                    // Refresh button — opens a confirm modal before doing the work,
+                    // since clearing the cache and re-fetching every workflow can
+                    // be a multi-minute round trip on a large Logic App.
+                    button {
+                        class: "btn btn-small",
+                        disabled: *loading_chains.read(),
+                        onclick: move |_| confirm_refresh.set(true),
+                        if *loading_chains.read() { "Refreshing…" } else { "Refresh" }
+                    }
+
+                    // ── Check all chains ─────────────────────────────────
+                    {
+                        let is_busy = *checking_all.read() || *loading_chains.read();
+                        let (done, total) = *check_progress.read();
+                        let az2 = az.clone();
+                        rsx! {
+                            button {
+                                class: "btn btn-small",
+                                disabled: is_busy || chains.read().is_empty(),
+                                title: "Run health checks on all chains (success rate, dead letters, stuck runs)",
+                                onclick: {
+                                    let workspace_dir_outer = workspace_dir.clone();
+                                    move |_| {
+                                    let az      = az2.clone();
+                                    let all     = chains.read().clone();
+                                    let total_n = all.len();
+                                    let depth   = *run_depth.read();
+                                    let workspace_dir_history = workspace_dir_outer.clone();
+                                    checking_all.set(true);
+                                    check_progress.set((0, total_n));
+                                    activity::info(
+                                        "Check all started",
+                                        format!("{} chain(s), depth {}", total_n, depth),
+                                    );
+
+                                    spawn(async move {
+                                        let mut failed_chains: Vec<(String, String)> = Vec::new();
+                                        // Check each chain sequentially to avoid hammering the API
+                                        for (idx, ch) in all.iter().enumerate() {
+                                            let sub  = az.subscription.clone();
+                                            let rg   = az.resource_group.clone();
+                                            let app  = az.app_name.clone();
+                                            // Fall back to the namespace MainScreen discovered post-mount
+                                            // when the profile doesn't have one configured.
+                                            let ns = if !az.sb_namespace.is_empty() {
+                                                az.sb_namespace.clone()
+                                            } else {
+                                                discovered_sb_namespace.read().clone().unwrap_or_default()
+                                            };
+                                            let steps  = ch.steps.iter().map(|s| s.workflow.clone()).collect::<Vec<_>>();
+                                            let queues = ch.queues.clone();
+                                            let label  = ch.label.clone();
+                                            let label_for_log = label.clone();
+
+                                            let probe = tokio::task::spawn_blocking(move || {
+                                                chain_probe::probe_chain(&sub, &rg, &app, &ns, &steps, &queues, depth)
+                                            }).await.unwrap_or_else(|_| chain_probe::ChainProbe {
+                                                health: ChainHealth::default(),
+                                                errors: vec!["spawn_blocking panic".into()],
+                                                runs: HashMap::new(),
+                                                queues: HashMap::new(),
+                                                halt: None,
+                                            });
+                                            let probe_halt = probe.halt;
+                                            let (health, errors, runs_map, q_statuses) =
+                                                (probe.health, probe.errors, probe.runs, probe.queues);
+
+                                            // Share the per-workflow runs with ChainDetailView so its
+                                            // per-workflow KPI columns can render after "Check all".
+                                            {
+                                                let mut map = chain_runs.read().clone();
+                                                map.insert(label.clone(), runs_map);
+                                                chain_runs.set(map);
+                                            }
+                                            // Same write-through for Active / Dead-Letter queue counts.
+                                            {
+                                                let mut map = chain_queue_statuses.read().clone();
+                                                map.insert(label.clone(), q_statuses);
+                                                chain_queue_statuses.set(map);
+                                            }
+
+                                            if !errors.is_empty() {
+                                                failed_chains.push((label_for_log.clone(), errors.join("\n")));
+                                            }
+
+                                            // Append a history point so the chain list can draw a sparkline.
+                                            let point = history_cache::HealthPoint {
+                                                ts: epoch_now(),
+                                                success_rate: health.success_rate,
+                                                dead_letters: health.dead_letters,
+                                                stuck_count: health.stuck_count,
+                                                failure_streak: health.failure_streak,
+                                            };
+                                            let dir_for_history = workspace_dir_history.clone();
+                                            let label_for_history = label_for_log.clone();
+                                            tokio::task::spawn_blocking(move || {
+                                                history_cache::append(&dir_for_history, &label_for_history, point);
+                                            }).await.ok();
+
+                                            // Write result into the shared health map
+                                            let mut map = chain_health.read().clone();
+                                            map.insert(label.clone(), health);
+                                            chain_health.set(map);
+                                            let mut lc = last_checked.read().clone();
+                                            lc.insert(label, epoch_now());
+                                            last_checked.set(lc);
+                                            check_progress.set((idx + 1, total_n));
+
+                                            // The failure is app-wide, so the remaining chains would
+                                            // only add identical errors — report what we have rather
+                                            // than walking the whole list to fail on each.
+                                            if let Some(reason) = probe_halt {
+                                                let (what, advice) = match reason {
+                                                    chain_probe::ProbeHalt::Throttled => (
+                                                        "throttled",
+                                                        "Azure was throttling or resetting connections. \
+                                                         Wait a minute, then check again.",
+                                                    ),
+                                                    chain_probe::ProbeHalt::Unavailable => (
+                                                        "Azure unavailable",
+                                                        "Microsoft.Web returned a gateway error (502-504). \
+                                                         An Azure-side fault, not a problem with access or \
+                                                         this app — try again shortly.",
+                                                    ),
+                                                    chain_probe::ProbeHalt::Unauthorized => (
+                                                        "session expired",
+                                                        "Azure refused the hostruntime run-history read with \
+                                                         a token error — sign-in expired or was revoked. \
+                                                         Run `az login`, then check again.",
+                                                    ),
+                                                    chain_probe::ProbeHalt::MissingPermission => (
+                                                        "missing role",
+                                                        "Azure refused the hostruntime run-history read with \
+                                                         an RBAC denial — you're signed in, but that account \
+                                                         lacks the role needed on this Logic App. Signing in \
+                                                         again will not fix this; ask an Owner or User Access \
+                                                         Administrator for a role (Contributor, or Reader is \
+                                                         not enough for hostruntime calls).",
+                                                    ),
+                                                };
+                                                activity::warn(
+                                                    "Check all stopped early",
+                                                    format!("{what} after {} of {} chain(s)", idx + 1, total_n),
+                                                    advice.to_string(),
+                                                );
+                                                break;
+                                            }
+                                        }
+                                        checking_all.set(false);
+                                        if failed_chains.is_empty() {
+                                            activity::ok("Check all completed", format!("{} chain(s)", total_n));
+                                        } else {
+                                            let summary = format!(
+                                                "{} of {} chain(s) had per-step errors",
+                                                failed_chains.len(), total_n,
+                                            );
+                                            let detail = failed_chains.iter()
+                                                .map(|(label, errs)| format!("• {label}\n{errs}"))
+                                                .collect::<Vec<_>>()
+                                                .join("\n\n");
+                                            activity::warn("Check all completed with errors", summary, detail);
+                                        }
+                                    });
+                                    }
+                                },
+                                if *checking_all.read() {
+                                    "Checking {done}/{total}…"
+                                } else {
+                                    "⚡ Check all"
                                 }
-                            },
-                            if *checking_all.read() {
-                                "Checking {done}/{total}…"
-                            } else {
-                                "⚡ Check all"
                             }
                         }
                     }
