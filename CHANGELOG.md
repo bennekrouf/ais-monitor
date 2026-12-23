@@ -16,6 +16,14 @@ Each heading is dated on the day its tag was pushed. Releases that carried only
 build or packaging work say so rather than being hidden: the version numbers a
 user sees in the update prompt should all be accounted for.
 
+## [Unreleased]
+
+### Added
+
+- A new 30-day view in the replication panel shows KPIs over time: healthy
+  checks, latency percentiles, distribution errors, and tables that fell behind.
+  Switch between the latest check and the last 30 days with the new buttons.
+
 ## [0.3.60] - 2026-12-16
 
 ### Changed
