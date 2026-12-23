@@ -8,7 +8,7 @@
 //! (`env`, `portal_links`).
 pub use ais_monitor_core::services::{
     activity, azure, chain, kpi, linked_apps, msg_template, names, payload, remote_chain,
-    replication, store, text,
+    replication, replication_history, store, text,
 };
 
 pub mod api_test;

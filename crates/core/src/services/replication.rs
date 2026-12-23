@@ -14,10 +14,10 @@
 use crate::services::azure;
 use serde_json::Value;
 
-const ONELAKE: &str = "https://onelake.dfs.fabric.microsoft.com";
+pub(crate) const ONELAKE: &str = "https://onelake.dfs.fabric.microsoft.com";
 /// The table read when the profile names none.
 pub const DEFAULT_TABLE: &str = "health_replication_db";
-const DFS_VERSION: &str = "2023-11-03";
+pub(crate) const DFS_VERSION: &str = "2023-11-03";
 /// Commits looked at, newest first, before giving up on finding one that
 /// added a file. Maintenance commits (optimize, vacuum) add none.
 const COMMITS_TO_SCAN: usize = 10;
@@ -135,6 +135,15 @@ pub struct ReplicationHealth {
 }
 
 impl ReplicationHealth {
+    /// Whether the check found nothing wrong. Says nothing about its age.
+    pub fn is_healthy(&self) -> bool {
+        self.overall_status.eq_ignore_ascii_case("success")
+            && !self.has_failures
+            && !self.subscriptions.iter().any(|s| s.over_threshold())
+            && self.failed_articles.is_empty()
+            && self.distribution_errors == 0
+    }
+
     /// Seconds since the check, or `None` when its time can't be read.
     pub fn age_secs(&self, now: chrono::DateTime<chrono::Utc>) -> Option<i64> {
         chrono::DateTime::parse_from_rfc3339(&self.checked_at)
@@ -515,14 +524,14 @@ pub async fn poll_after(lh: &LakehouseRef, table: &str, version: u64) -> Result<
     Ok(Poll::Unchanged(newest))
 }
 
-async fn onelake_client() -> Result<(reqwest::Client, String), String> {
+pub(crate) async fn onelake_client() -> Result<(reqwest::Client, String), String> {
     let token = tokio::task::spawn_blocking(storage_token)
         .await
         .map_err(|e| e.to_string())??;
     Ok((reqwest::Client::new(), token))
 }
 
-fn log_dir(lh: &LakehouseRef, table: &str) -> String {
+pub(crate) fn log_dir(lh: &LakehouseRef, table: &str) -> String {
     format!("{}/Tables/{table}/_delta_log", lh.lakehouse)
 }
 
@@ -551,7 +560,7 @@ async fn read_check(
     Ok(parse_health(&row))
 }
 
-fn storage_token() -> Result<String, String> {
+pub(crate) fn storage_token() -> Result<String, String> {
     access_token("https://storage.azure.com")
 }
 
@@ -574,7 +583,7 @@ fn access_token(resource: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// Names of the JSON commit files in the Delta log, following pagination.
+/// Names of the JSON commit files in the Delta log.
 async fn list_commits(
     client: &reqwest::Client,
     token: &str,
@@ -582,7 +591,19 @@ async fn list_commits(
     log_dir: &str,
     table: &str,
 ) -> Result<Vec<String>, String> {
-    let mut names = Vec::new();
+    let pages = list_pages(client, token, workspace, log_dir, table).await?;
+    Ok(pages.iter().flat_map(|p| commit_names(p)).collect())
+}
+
+/// The listing of one directory, one body per page.
+pub(crate) async fn list_pages(
+    client: &reqwest::Client,
+    token: &str,
+    workspace: &str,
+    dir: &str,
+    table: &str,
+) -> Result<Vec<String>, String> {
+    let mut pages = Vec::new();
     let mut continuation: Option<String> = None;
     loop {
         let mut req = client
@@ -592,7 +613,7 @@ async fn list_commits(
             .query(&[
                 ("resource", "filesystem"),
                 ("recursive", "false"),
-                ("directory", log_dir),
+                ("directory", dir),
             ]);
         if let Some(c) = &continuation {
             req = req.query(&[("continuation", c.as_str())]);
@@ -609,13 +630,13 @@ async fn list_commits(
         if !status.is_success() {
             return Err(onelake_error(status, &body, table));
         }
-        names.extend(commit_names(&body));
+        pages.push(body);
         match next {
             Some(c) => continuation = Some(c),
             None => break,
         }
     }
-    Ok(names)
+    Ok(pages)
 }
 
 /// File names of the `<version>.json` commits in one listing page.
@@ -647,7 +668,7 @@ fn added_file(commit: &str) -> Option<String> {
         .find_map(|v| v["add"]["path"].as_str().map(String::from))
 }
 
-async fn get(
+pub(crate) async fn get(
     client: &reqwest::Client,
     token: &str,
     url: &str,
@@ -696,7 +717,7 @@ async fn get_if_exists(
         .map_err(|e| format!("OneLake: {e}"))
 }
 
-fn onelake_error(status: reqwest::StatusCode, body: &str, table: &str) -> String {
+pub(crate) fn onelake_error(status: reqwest::StatusCode, body: &str, table: &str) -> String {
     match status.as_u16() {
         401 | 403 => "OneLake refused access. You need at least the Viewer role on this \
                      Fabric workspace."
