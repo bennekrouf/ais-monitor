@@ -20,9 +20,11 @@ user sees in the update prompt should all be accounted for.
 
 ### Added
 
-- A new 30-day view in the replication panel shows KPIs over time: healthy
-  checks, latency percentiles, distribution errors, and tables that fell behind.
-  Switch between the latest check and the last 30 days with the new buttons.
+- The **Replication** tab has a **Last 30 days** view: healthy checks and why
+  others were not, latency per publication, monitor coverage, distribution
+  errors and tables that differed from the source, in total and day by day.
+  The first load of a month takes several minutes; later ones only read what
+  is new.
 
 ## [0.3.60] - 2026-12-16
 
