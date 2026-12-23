@@ -16,6 +16,16 @@ Each heading is dated on the day its tag was pushed. Releases that carried only
 build or packaging work say so rather than being hidden: the version numbers a
 user sees in the update prompt should all be accounted for.
 
+## [Unreleased]
+
+### Added
+
+- The **Replication** tab has a **Last 30 days** view: healthy checks and why
+  others were not, latency per publication, monitor coverage, distribution
+  errors and tables that differed from the source, in total and day by day.
+  The first load of a month takes several minutes; later ones only read what
+  is new.
+
 ## [0.3.60] - 2026-12-16
 
 ### Changed
