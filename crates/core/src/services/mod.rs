@@ -18,5 +18,6 @@ pub mod names;
 pub mod payload;
 pub mod remote_chain;
 pub mod replication;
+pub mod replication_history;
 pub mod store;
 pub mod text;

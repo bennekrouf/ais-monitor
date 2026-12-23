@@ -23,6 +23,16 @@ database is replicated.
   profile's resource group). A name without an environment counts as
   production.
 
+## The last 30 days
+
+The tab's **Last 30 days** view reads every data file the table received in
+that time (not the Delta log, which by default only goes back that far), and
+gives the KPIs per day: latency, healthy checks, monitor coverage,
+distribution errors and tables that differed from the source. Each file is
+read once; what the view needs from it is cached on the machine. The first
+load is long for a monitor that runs every minute (about 43,000 files). A
+`VACUUM` or a retention job that deletes files shortens the history.
+
 ## The row
 
 | Column | Type | Required | Meaning |

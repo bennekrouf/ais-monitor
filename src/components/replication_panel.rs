@@ -1,4 +1,5 @@
 use crate::components::chain_detail::AzConfig;
+use crate::components::replication_history_view::HistoryView;
 use crate::services::replication::{self, LakehouseRef, MonitorCandidate, Poll, ReplicationHealth};
 use dioxus::prelude::*;
 
@@ -191,6 +192,12 @@ pub fn ReplicationPanel(props: ReplicationPanelProps) -> Element {
     };
     let signing = *signing_in.read();
 
+    // The 30-day view is only loaded once asked for, then stays mounted so
+    // that going back and forth keeps what it has read.
+    let mut show_history: Signal<bool> = use_signal(|| false);
+    let mut history_opened: Signal<bool> = use_signal(|| false);
+    let history_on = *show_history.read();
+
     let lakehouse = replication::parse_lakehouse_ref(&setting.read());
     let show_list = lakehouse.is_none() || *picking.read();
     let busy = *loading.read();
@@ -325,7 +332,40 @@ pub fn ReplicationPanel(props: ReplicationPanelProps) -> Element {
                 }
             }
 
-            if lakehouse.is_some() {
+            if let Some(lh) = lakehouse.clone() {
+                div { class: "func-note",
+                    button {
+                        class: if history_on { "btn btn-small" } else { "btn btn-small btn-poll active" },
+                        onclick: move |_| show_history.set(false),
+                        "Latest check"
+                    }
+                    button {
+                        class: if history_on { "btn btn-small btn-poll active" } else { "btn btn-small" },
+                        onclick: move |_| {
+                            show_history.set(true);
+                            history_opened.set(true);
+                        },
+                        "Last 30 days"
+                    }
+                }
+                if *history_opened.read() {
+                    div { style: if history_on { "" } else { "display:none;" },
+                        // Keyed: another monitor is another history.
+                        for key_lh in [lh] {
+                            HistoryView {
+                                key: "{setting}",
+                                lakehouse: key_lh,
+                                table: table_sig.read().clone(),
+                                stale_after_secs,
+                                signing,
+                                on_sign_in: sign_in,
+                            }
+                        }
+                    }
+                }
+            }
+
+            if lakehouse.is_some() && !history_on {
                 if let Some(e) = err {
                     div { class: "az-error", "{e}" }
                     if needs_sign_in(&e) {
@@ -349,7 +389,7 @@ pub fn ReplicationPanel(props: ReplicationPanelProps) -> Element {
 
 /// Whether re-running `az login` would fix this error. A missing role does
 /// not qualify: signing in again cannot grant one.
-fn needs_sign_in(e: &str) -> bool {
+pub(crate) fn needs_sign_in(e: &str) -> bool {
     matches!(
         crate::services::azure::classify_auth_error(e),
         Some(crate::services::azure::AzAuthKind::TokenExpired)
@@ -357,7 +397,7 @@ fn needs_sign_in(e: &str) -> bool {
 }
 
 #[component]
-fn SignInButton(signing: bool, onclick: EventHandler<MouseEvent>) -> Element {
+pub(crate) fn SignInButton(signing: bool, onclick: EventHandler<MouseEvent>) -> Element {
     rsx! {
         div { style: "margin-top:8px;",
             button {
@@ -387,11 +427,7 @@ fn HealthView(props: HealthViewProps) -> Element {
         .iter()
         .filter(|s| s.over_threshold())
         .count();
-    let ok = h.overall_status.eq_ignore_ascii_case("success")
-        && !h.has_failures
-        && behind == 0
-        && h.failed_articles.is_empty()
-        && h.distribution_errors == 0;
+    let ok = h.is_healthy();
     let status_class = if stale || !ok {
         "repl-card bad"
     } else {
