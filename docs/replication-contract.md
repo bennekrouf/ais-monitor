@@ -27,7 +27,8 @@ database is replicated.
 
 The tab's **Last 30 days** view reads every data file the table received in
 that time (not the Delta log, which by default only goes back that far), and
-gives the KPIs per day: latency, healthy checks, monitor coverage,
+gives the KPIs per day: latency, fault-free checks, monitor warnings (an
+`overall_status` other than `success`, counted apart), monitor coverage,
 distribution errors and tables that differed from the source. Each file is
 read once; what the view needs from it is cached on the machine. The first
 load is long for a monitor that runs every minute (about 43,000 files). A

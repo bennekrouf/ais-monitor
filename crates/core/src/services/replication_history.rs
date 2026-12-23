@@ -24,14 +24,16 @@ const PARALLEL: usize = 32;
 const CHUNK: usize = 500;
 /// Tries per file: OneLake throttles a burst of reads now and then.
 const TRIES: u32 = 3;
+/// Starts the problem that is the monitor's own verdict. The others are faults
+/// measured from the check's figures.
+const STATUS_PROBLEM: &str = "Monitor status: ";
 
 /// What the KPIs keep of one check.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sample {
     /// When the monitor ran the check, Unix seconds.
     pub at: i64,
-    pub healthy: bool,
-    /// Why it was not.
+    /// What it found wrong, the monitor's own status included.
     pub problems: Vec<String>,
     pub errors: i64,
     pub subscriptions: Vec<SampleSubscription>,
@@ -54,7 +56,6 @@ impl Sample {
             .timestamp();
         Some(Sample {
             at,
-            healthy: h.is_healthy(),
             problems: problems(h),
             errors: h.distribution_errors,
             subscriptions: h
@@ -75,11 +76,24 @@ impl Sample {
     }
 }
 
+impl Sample {
+    /// Whether the check reports a fault: a failure, latency over threshold,
+    /// a table that failed to synchronise or a distribution error.
+    fn has_fault(&self) -> bool {
+        self.problems.iter().any(|p| !p.starts_with(STATUS_PROBLEM))
+    }
+
+    /// Whether the monitor's own status was anything but success.
+    fn has_warning(&self) -> bool {
+        self.problems.iter().any(|p| p.starts_with(STATUS_PROBLEM))
+    }
+}
+
 /// What [`ReplicationHealth::is_healthy`] found wrong, in words.
 fn problems(h: &ReplicationHealth) -> Vec<String> {
     let mut found = Vec::new();
     if !h.overall_status.eq_ignore_ascii_case("success") {
-        found.push(format!("Monitor status: {}", h.overall_status));
+        found.push(format!("{STATUS_PROBLEM}{}", h.overall_status));
     }
     if h.has_failures {
         found.push("Monitor reported failures".to_string());
@@ -324,7 +338,10 @@ pub struct Latency {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Period {
     pub checks: usize,
-    pub healthy: usize,
+    /// Checks without a measured fault.
+    pub fault_free: usize,
+    /// Checks the monitor itself did not call a success.
+    pub warnings: usize,
     /// Checks with a latency and a threshold, and how many were within it.
     pub measured: usize,
     pub within: usize,
@@ -335,8 +352,8 @@ pub struct Period {
 }
 
 impl Period {
-    pub fn healthy_pct(&self) -> Option<f64> {
-        percent(self.healthy as i64, self.checks as i64)
+    pub fn fault_free_pct(&self) -> Option<f64> {
+        percent(self.fault_free as i64, self.checks as i64)
     }
     pub fn within_pct(&self) -> Option<f64> {
         percent(self.within as i64, self.measured as i64)
@@ -414,7 +431,8 @@ pub fn summarize(samples: &[Sample], now: DateTime<Utc>, gap_s: i64) -> Option<R
         let date = DateTime::from_timestamp(s.at, 0)?.date_naive();
         let day = days.entry(date).or_default();
         day.checks += 1;
-        day.healthy += usize::from(s.healthy);
+        day.fault_free += usize::from(!s.has_fault());
+        day.warnings += usize::from(s.has_warning());
         day.errors += s.errors;
         for p in &s.problems {
             *problems.entry(p).or_default() += 1;
@@ -458,7 +476,8 @@ pub fn summarize(samples: &[Sample], now: DateTime<Utc>, gap_s: i64) -> Option<R
     let mut total = Period::default();
     for d in days.values() {
         total.checks += d.checks;
-        total.healthy += d.healthy;
+        total.fault_free += d.fault_free;
+        total.warnings += d.warnings;
         total.measured += d.measured;
         total.within += d.within;
         total.errors += d.errors;
@@ -554,8 +573,11 @@ mod tests {
     fn sample(at: i64, latency: i64, behind: &[(&str, i64)]) -> Sample {
         Sample {
             at,
-            healthy: latency <= 30,
-            problems: Vec::new(),
+            problems: if latency <= 30 {
+                Vec::new()
+            } else {
+                vec!["Latency over threshold".into()]
+            },
             errors: 0,
             subscriptions: vec![SampleSubscription {
                 name: "p → db".into(),
@@ -582,9 +604,25 @@ mod tests {
                 max_s: 100
             }
         );
-        assert_eq!(r.total.healthy_pct(), Some(30.0));
+        assert_eq!(r.total.fault_free_pct(), Some(30.0));
         assert_eq!(r.total.within_pct(), Some(30.0));
         assert_eq!(r.total.coverage_pct(), Some(100.0));
+    }
+
+    #[test]
+    fn a_monitor_warning_is_not_a_fault() {
+        let mut warned = sample(DAY, 1, &[]);
+        warned.problems = vec![format!("{STATUS_PROBLEM}SucceededWithIssues")];
+        let r = summarize(&[warned], at(DAY), 900).unwrap();
+        assert_eq!((r.total.fault_free, r.total.warnings), (1, 1));
+    }
+
+    #[test]
+    fn a_cache_written_with_the_healthy_flag_still_loads() {
+        let old = r#"{"at":1,"healthy":false,"errors":0,"subscriptions":[],"behind":[],
+            "problems":["Monitor status: x"]}"#;
+        let s: Sample = serde_json::from_str(old).unwrap();
+        assert!(s.has_warning() && !s.has_fault());
     }
 
     #[test]

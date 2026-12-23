@@ -112,8 +112,14 @@ pub fn HistoryView(props: HistoryViewProps) -> Element {
                         div { class: "func-note", "{r.total.checks} checks since {since} UTC." }
                         div { class: "repl-cards",
                             div { class: "repl-card",
-                                div { class: "repl-card-label", "Healthy checks" }
-                                div { class: "repl-card-value", { pct(r.total.healthy_pct()) } }
+                                div { class: "repl-card-label", "Fault-free checks" }
+                                div { class: "repl-card-value", { pct(r.total.fault_free_pct()) } }
+                                div { class: "repl-card-sub", "latency, tables and errors" }
+                            }
+                            div { class: "repl-card",
+                                div { class: "repl-card-label", "Monitor warnings" }
+                                div { class: "repl-card-value", "{r.total.warnings}" }
+                                div { class: "repl-card-sub", "status other than success" }
                             }
                             div { class: "repl-card",
                                 div { class: "repl-card-label", "Within latency threshold" }
@@ -131,7 +137,7 @@ pub fn HistoryView(props: HistoryViewProps) -> Element {
                         }
 
                         if !r.problems.is_empty() {
-                            h3 { class: "repl-section", "Why checks were not healthy" }
+                            h3 { class: "repl-section", "What checks reported" }
                             table { class: "func-table",
                                 thead {
                                     tr {
@@ -198,7 +204,8 @@ pub fn HistoryView(props: HistoryViewProps) -> Element {
                                     th { "Day" }
                                     th { class: "func-th-num", "Checks" }
                                     th { class: "func-th-num", "Coverage" }
-                                    th { class: "func-th-num", "Healthy" }
+                                    th { class: "func-th-num", "Fault-free" }
+                                    th { class: "func-th-num", "Warnings" }
                                     th { class: "func-th-num", "Median" }
                                     th { class: "func-th-num", "95th pct" }
                                     th { class: "func-th-num", "Max" }
@@ -211,9 +218,10 @@ pub fn HistoryView(props: HistoryViewProps) -> Element {
                                         td { { date.format("%d/%m").to_string() } }
                                         td { class: "func-td-num", "{d.checks}" }
                                         td { class: "func-td-num", { pct(d.coverage_pct()) } }
-                                        td { class: if d.healthy < d.checks { "func-td-num func-errors has-errors" } else { "func-td-num" },
-                                            { pct(d.healthy_pct()) }
+                                        td { class: if d.fault_free < d.checks { "func-td-num func-errors has-errors" } else { "func-td-num" },
+                                            { pct(d.fault_free_pct()) }
                                         }
+                                        td { class: "func-td-num", "{d.warnings}" }
                                         td { class: "func-td-num", { seconds(daily.get(date).map(|l| l.median_s)) } }
                                         td { class: "func-td-num", { seconds(daily.get(date).map(|l| l.p95_s)) } }
                                         td { class: "func-td-num", { seconds(daily.get(date).map(|l| l.max_s)) } }
